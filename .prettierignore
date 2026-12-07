@@ -1,0 +1,11 @@
+.next/
+node_modules/
+out/
+build/
+coverage/
+playwright-report/
+test-results/
+pnpm-lock.yaml
+package-lock.json
+next-env.d.ts
+docs/PRD.md
