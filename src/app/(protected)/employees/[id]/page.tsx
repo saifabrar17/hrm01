@@ -18,8 +18,18 @@ import {
 } from "@/components/ui/table";
 import { NotFoundError } from "@/lib/errors";
 import { requirePageUser } from "@/modules/auth/dal";
+import { hasPermission } from "@/modules/auth/permissions";
+import {
+  listDepartments,
+  listDesignations,
+} from "@/modules/departments/service";
+import { EmployeeLifecycleActions } from "@/modules/employees/components/employee-lifecycle-actions";
 import { MaskedNid } from "@/modules/employees/components/masked-nid";
-import { getEmployeeProfile } from "@/modules/employees/service";
+import {
+  getEmployeeProfile,
+  listActiveShifts,
+  listEligibleManagers,
+} from "@/modules/employees/service";
 
 export const instant = false;
 
@@ -47,6 +57,18 @@ export default async function EmployeeProfilePage({
   }
 
   const emp = profile.employee;
+  const canWrite = hasPermission(user.role, "employees:write");
+  const canResetPassword = hasPermission(user.role, "users:reset_password");
+
+  const [departments, designations, shifts, managers] =
+    profile.scope === "all" && canWrite
+      ? await Promise.all([
+          listDepartments({ includeArchived: false }),
+          listDesignations({ includeArchived: false }),
+          listActiveShifts(),
+          listEligibleManagers(emp.id),
+        ])
+      : [[], [], [], []];
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -69,6 +91,36 @@ export default async function EmployeeProfilePage({
           {emp.status}
         </Badge>
       </div>
+
+      {profile.scope === "all" && (canWrite || canResetPassword) ? (
+        <EmployeeLifecycleActions
+          employeeId={profile.employee.id}
+          status={profile.employee.status}
+          employmentType={profile.employee.employmentType}
+          departmentId={profile.employee.department.id}
+          designationId={profile.employee.designation.id}
+          defaultShiftId={profile.employee.defaultShift.id}
+          managerId={profile.employee.manager?.id ?? null}
+          hasUserLogin={profile.employee.hasUserLogin}
+          userRole={profile.employee.userRole}
+          actorRole={user.role}
+          canWrite={canWrite}
+          canResetPassword={canResetPassword}
+          departments={departments.map((d) => ({ id: d.id, label: d.name }))}
+          designations={designations.map((d) => ({
+            id: d.id,
+            label: d.grade ? `${d.title} (${d.grade})` : d.title,
+          }))}
+          shifts={shifts.map((s) => ({
+            id: s.id,
+            label: `${s.name} (${s.code})`,
+          }))}
+          managers={managers.map((m) => ({
+            id: m.id,
+            label: `${m.firstName} ${m.lastName} (${m.employeeCode})`,
+          }))}
+        />
+      ) : null}
 
       <Card>
         <CardHeader>

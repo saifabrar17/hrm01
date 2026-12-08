@@ -394,6 +394,17 @@ describe("employees read/list/profile integration (Neon test branch)", () => {
     expect(filteredDept.items.map((i) => i.id)).toEqual([empBId]);
   });
 
+  it("clamps out-of-range page numbers to totalPages", async () => {
+    const clamped = await listEmployees(
+      hrActor,
+      { search: runId, page: 999, pageSize: 2 },
+      prisma,
+    );
+    expect(clamped.page).toBe(2);
+    expect(clamped.totalPages).toBe(2);
+    expect(clamped.items.length).toBe(2);
+  });
+
   it("writes EMPLOYEE_SENSITIVE_VIEWED once when admin views another employee, and never for own/team views", async () => {
     const beforeCount = await prisma.auditLog.count({
       where: {

@@ -12,6 +12,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { requirePageUser } from "@/modules/auth/dal";
+import { hasPermission } from "@/modules/auth/permissions";
 import { listDepartments } from "@/modules/departments/service";
 import {
   employeeListQuerySchema,
@@ -33,6 +34,7 @@ export default async function EmployeesPage({
   const user = await requirePageUser("/employees");
   const rawParams = await searchParams;
   const isAdmin = user.role === Role.SUPER_ADMIN || user.role === Role.HR_ADMIN;
+  const canWrite = hasPermission(user.role, "employees:write");
 
   const parsedQuery = employeeListQuerySchema.safeParse({
     search: strParam(rawParams.search),
@@ -73,16 +75,27 @@ export default async function EmployeesPage({
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Employees</h1>
-        <p className="text-muted-foreground text-sm">
-          {isAdmin
-            ? "Search, filter, and browse all employee records."
-            : "Company employee directory."}
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Employees</h1>
+          <p className="text-muted-foreground text-sm">
+            {isAdmin
+              ? "Search, filter, and browse all employee records."
+              : "Company employee directory."}
+          </p>
+        </div>
+        {canWrite ? (
+          <Link
+            href="/employees/new"
+            className="bg-primary text-primary-foreground hover:bg-primary/90 inline-flex h-9 items-center rounded-md px-4 text-sm font-medium"
+          >
+            New Employee
+          </Link>
+        ) : null}
       </div>
 
       <form
+        key={JSON.stringify(queryInput)}
         method="GET"
         action="/employees"
         className="flex flex-wrap items-end gap-3 rounded-md border p-4"
