@@ -6,6 +6,6 @@
 
 <br /><br />
 
-*This project is currently under active development. Stay tuned for updates!* ✨
+_This project is currently under active development. Stay tuned for updates!_ ✨
 
 </div>
