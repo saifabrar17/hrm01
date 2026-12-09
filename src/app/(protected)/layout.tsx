@@ -1,5 +1,11 @@
 import Link from "next/link";
-import { Building2, Briefcase, LayoutDashboard, Users } from "lucide-react";
+import {
+  Building2,
+  Briefcase,
+  Clock,
+  LayoutDashboard,
+  Users,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { logoutAction } from "@/modules/auth/actions";
 import { requirePageUser } from "@/modules/auth/dal";
@@ -20,6 +26,12 @@ export default async function ProtectedLayout({
       label: "Dashboard",
       icon: LayoutDashboard,
       visible: true,
+    },
+    {
+      href: "/attendance",
+      label: "Attendance",
+      icon: Clock,
+      visible: hasPermission(user.role, "attendance:read"),
     },
     {
       href: "/employees",
