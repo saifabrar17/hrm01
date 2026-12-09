@@ -193,7 +193,7 @@ All views enforce server-side scope via `getAccessScope(actor, "attendance")` an
 1. **Shift Roster Assignments (`ShiftRosterAssignment`):** Wave 1 evaluates every employee against `Employee.defaultShiftId` and `Shift.defaultOffDays`; date-ranged rotating rosters and custom off-days arrive in Wave 2.
 2. **Attendance Regularization (`AttendanceRegularization`):** Employees cannot yet submit self-service missed-punch or late-waiver requests; HR handles corrections via `attendance:override` in Wave 1.
 3. **Compensatory Leave (`CompOffRequest`) & Late CL/LWP Penalties:** Automatic `1.0` CL / `LWP` deductions and weekend/holiday Comp-Off earning are deferred to Leave / Wave 2 integration.
-4. **Payroll Period Locking:** Hook comments mark where payroll lock checks will block finalization and overrides.
+4. **Payroll Period Locking & Leave Reconciliation Hooks:** The payroll lock and leave reconciliation hooks (`ON_LEAVE` transitions on leave approval/cancellation and payroll-lock blocks on finalization/overrides) are documented `TODO` comments only in Wave 1.
 5. **Geolocation / IP / Biometric Restrictions:** Web check-in does not restrict by office IP, GPS geofence, or biometric hardware.
 6. **Overtime Calculation:** Extra minutes beyond `shift.durationMinutes` are reflected in `workedMinutes` but not separately classified as overtime.
 7. **Scheduled Cron Runner:** `finalizeAttendanceDay` is idempotent and ready to invoke from a cron endpoint, but automated cron wiring is deferred until deployment setup.

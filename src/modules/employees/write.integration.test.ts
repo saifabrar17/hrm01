@@ -239,63 +239,43 @@ describe("employees write lifecycle integration (Neon test branch)", () => {
     expect(sendSpy).not.toHaveBeenCalled();
   });
 
-  it("retries employeeCode on P2002 collision and rejects duplicate workEmail cleanly", async () => {
-    const sendSpy = vi.fn(async () => {});
-    const mockSender: EmailSender = { sendPasswordResetEmail: sendSpy };
+  it(
+    "retries employeeCode on P2002 collision and rejects duplicate workEmail cleanly",
+    { timeout: 15000 },
+    async () => {
+      const sendSpy = vi.fn(async () => {});
+      const mockSender: EmailSender = { sendPasswordResetEmail: sendSpy };
 
-    const first = await createEmployee(
-      hrActor,
-      {
-        firstName: "First",
-        lastName: "Hire",
-        workEmail: `First.${runId}@test.local`,
-        departmentId: deptId,
-        designationId: desigId,
-        defaultShiftId: shiftId,
-        employmentType: EmploymentType.PROBATION,
-        currentJoiningDate: new Date("2026-08-01T00:00:00.000Z"),
-        baseSalary: 45000,
-        currency: "BDT",
-        createLogin: true,
-        userRole: Role.EMPLOYEE,
-      },
-      prisma,
-      { sender: mockSender },
-    );
-    createdEmployeeIds.push(first.id);
-    if (first.userId) createdUserIds.push(first.userId);
-    expect(first.workEmail).toBe(`first.${runId}@test.local`);
-    expect(sendSpy).toHaveBeenCalledTimes(1);
-
-    const second = await createEmployee(
-      hrActor,
-      {
-        firstName: "Second",
-        lastName: "Hire",
-        workEmail: `second.${runId}@test.local`,
-        departmentId: deptId,
-        designationId: desigId,
-        defaultShiftId: shiftId,
-        employmentType: EmploymentType.PROBATION,
-        currentJoiningDate: new Date("2026-08-01T00:00:00.000Z"),
-        baseSalary: 46000,
-        currency: "BDT",
-        createLogin: false,
-        userRole: Role.EMPLOYEE,
-      },
-      prisma,
-      { codeOverrideForFirstAttempt: first.employeeCode },
-    );
-    createdEmployeeIds.push(second.id);
-    expect(second.employeeCode).not.toBe(first.employeeCode);
-
-    await expect(
-      createEmployee(
+      const first = await createEmployee(
         hrActor,
         {
-          firstName: "Dup",
-          lastName: "Email",
-          workEmail: `SECOND.${runId}@test.local`,
+          firstName: "First",
+          lastName: "Hire",
+          workEmail: `First.${runId}@test.local`,
+          departmentId: deptId,
+          designationId: desigId,
+          defaultShiftId: shiftId,
+          employmentType: EmploymentType.PROBATION,
+          currentJoiningDate: new Date("2026-08-01T00:00:00.000Z"),
+          baseSalary: 45000,
+          currency: "BDT",
+          createLogin: true,
+          userRole: Role.EMPLOYEE,
+        },
+        prisma,
+        { sender: mockSender },
+      );
+      createdEmployeeIds.push(first.id);
+      if (first.userId) createdUserIds.push(first.userId);
+      expect(first.workEmail).toBe(`first.${runId}@test.local`);
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+
+      const second = await createEmployee(
+        hrActor,
+        {
+          firstName: "Second",
+          lastName: "Hire",
+          workEmail: `second.${runId}@test.local`,
           departmentId: deptId,
           designationId: desigId,
           defaultShiftId: shiftId,
@@ -307,9 +287,33 @@ describe("employees write lifecycle integration (Neon test branch)", () => {
           userRole: Role.EMPLOYEE,
         },
         prisma,
-      ),
-    ).rejects.toBeInstanceOf(ConflictError);
-  });
+        { codeOverrideForFirstAttempt: first.employeeCode },
+      );
+      createdEmployeeIds.push(second.id);
+      expect(second.employeeCode).not.toBe(first.employeeCode);
+
+      await expect(
+        createEmployee(
+          hrActor,
+          {
+            firstName: "Dup",
+            lastName: "Email",
+            workEmail: `SECOND.${runId}@test.local`,
+            departmentId: deptId,
+            designationId: desigId,
+            defaultShiftId: shiftId,
+            employmentType: EmploymentType.PROBATION,
+            currentJoiningDate: new Date("2026-08-01T00:00:00.000Z"),
+            baseSalary: 46000,
+            currency: "BDT",
+            createLogin: false,
+            userRole: Role.EMPLOYEE,
+          },
+          prisma,
+        ),
+      ).rejects.toBeInstanceOf(ConflictError);
+    },
+  );
 
   it("prevents reporting cycles (A->B->C->A), promotes manager, and rejects manager without login", async () => {
     const empA = await createEmployee(

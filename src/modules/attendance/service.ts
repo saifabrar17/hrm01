@@ -4,34 +4,199 @@ import {
   Prisma,
   PrismaClient,
 } from "@prisma/client";
-import { ConflictError, ForbiddenError, ValidationError } from "@/lib/errors";
+import { writeAuditLog } from "@/lib/audit";
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { hasPermission } from "@/modules/auth/permissions";
-import type { AuthUser } from "@/modules/auth/scope";
 import {
+  getAccessScope,
+  isInManagersTeam,
+  type AuthUser,
+} from "@/modules/auth/scope";
+import {
+  companyAttendanceQuerySchema,
+  createPublicHolidaySchema,
+  finalizeAttendanceSchema,
+  myAttendanceQuerySchema,
+  overrideAttendanceSchema,
+  publicHolidayListQuerySchema,
+  teamAttendanceQuerySchema,
+  togglePublicHolidayArchiveSchema,
+  updatePublicHolidaySchema,
+  type CompanyAttendanceQuery,
+  type CreatePublicHolidayInput,
+  type FinalizeAttendanceInput,
+  type MyAttendanceQuery,
+  type OverrideAttendanceInput,
+  type TeamAttendanceQuery,
+  type UpdatePublicHolidayInput,
+} from "@/modules/attendance/schemas";
+import {
+  addDaysToDateString,
   calculateLateStatusAndMinutes,
   calculateWorkedMinutes,
+  countDaysInclusive,
   deriveCheckOutStatus,
   getDhakaDayOfWeek,
+  getMonthDateRange,
   getShiftWindowUtc,
+  MAX_COMPANY_RANGE_DAYS,
   MIN_CHECKOUT_MINUTES,
   MS_PER_HOUR,
   MS_PER_MINUTE,
   OPEN_RECORD_LOOKBACK_HOURS,
   parseDateOnlyToUtcMidnight,
   resolveCheckInAttendanceDate,
+  toDhakaDateString,
   toDhakaTimeString,
+  type ShiftTimingInput,
 } from "@/modules/attendance/time";
 
 export interface ClockOptions {
   now?: () => Date;
 }
 
+export interface AttendanceMonthlySummary {
+  present: number;
+  late: number;
+  halfDay: number;
+  absent: number;
+  onLeave: number;
+  weekend: number;
+  holiday: number;
+  incompleteCount: number;
+  totalWorkedMinutes: number;
+  totalWorkedHours: number;
+}
+
+const ATTENDANCE_EMPLOYEE_SELECT = {
+  id: true,
+  employeeCode: true,
+  firstName: true,
+  lastName: true,
+  departmentId: true,
+  managerId: true,
+  department: {
+    select: {
+      id: true,
+      name: true,
+    },
+  },
+  designation: {
+    select: {
+      id: true,
+      title: true,
+    },
+  },
+} as const;
+
+const ATTENDANCE_SHIFT_SELECT = {
+  id: true,
+  name: true,
+  code: true,
+  startTime: true,
+  endTime: true,
+  isCrossMidnight: true,
+  durationMinutes: true,
+  graceMinutes: true,
+  defaultOffDays: true,
+} as const;
+
 function isUniqueConstraintError(error: unknown): boolean {
   return (
     error instanceof Prisma.PrismaClientKnownRequestError &&
     error.code === "P2002"
   );
+}
+
+function emptyMonthlySummary(): AttendanceMonthlySummary {
+  return {
+    present: 0,
+    late: 0,
+    halfDay: 0,
+    absent: 0,
+    onLeave: 0,
+    weekend: 0,
+    holiday: 0,
+    incompleteCount: 0,
+    totalWorkedMinutes: 0,
+    totalWorkedHours: 0,
+  };
+}
+
+export function isIncompleteAttendanceRecord(
+  record: {
+    checkInAt: Date | null;
+    checkOutAt: Date | null;
+    attendanceDate: Date;
+    shift: ShiftTimingInput;
+  },
+  nowUtc: Date,
+): boolean {
+  if (!record.checkInAt || record.checkOutAt) {
+    return false;
+  }
+  const window = getShiftWindowUtc(
+    toDhakaDateString(record.attendanceDate),
+    record.shift,
+  );
+  return nowUtc.getTime() > window.endUtc.getTime();
+}
+
+export function computeMonthlySummary(
+  records: Array<{
+    status: AttendanceStatus;
+    workedMinutes: number;
+    checkInAt: Date | null;
+    checkOutAt: Date | null;
+    attendanceDate: Date;
+    shift: ShiftTimingInput;
+  }>,
+  nowUtc: Date,
+): AttendanceMonthlySummary {
+  const summary = emptyMonthlySummary();
+
+  for (const record of records) {
+    switch (record.status) {
+      case AttendanceStatus.PRESENT:
+        summary.present += 1;
+        break;
+      case AttendanceStatus.LATE:
+        summary.late += 1;
+        break;
+      case AttendanceStatus.HALF_DAY:
+        summary.halfDay += 1;
+        break;
+      case AttendanceStatus.ABSENT:
+        summary.absent += 1;
+        break;
+      case AttendanceStatus.ON_LEAVE:
+        summary.onLeave += 1;
+        break;
+      case AttendanceStatus.WEEKEND:
+        summary.weekend += 1;
+        break;
+      case AttendanceStatus.HOLIDAY:
+        summary.holiday += 1;
+        break;
+    }
+
+    if (isIncompleteAttendanceRecord(record, nowUtc)) {
+      summary.incompleteCount += 1;
+    }
+
+    summary.totalWorkedMinutes += record.workedMinutes;
+  }
+
+  summary.totalWorkedHours =
+    Math.round((summary.totalWorkedMinutes / 60) * 100) / 100;
+
+  return summary;
 }
 
 /**
@@ -275,4 +440,922 @@ export async function checkOut(
   return db.attendanceRecord.findUniqueOrThrow({
     where: { id: openRecord.id },
   });
+}
+
+async function finalizeSingleDayTx(
+  tx: Prisma.TransactionClient,
+  targetDateStr: string,
+  actorId: string | null,
+) {
+  // TODO(payroll): reject if targetDateStr falls in a payroll-locked period.
+  const targetDate = parseDateOnlyToUtcMidnight(targetDateStr);
+
+  const tenures = await tx.employmentHistory.findMany({
+    where: {
+      joiningDate: { lte: targetDate },
+      OR: [{ exitDate: null }, { exitDate: { gte: targetDate } }],
+    },
+    select: {
+      employeeId: true,
+      employee: {
+        select: {
+          defaultShiftId: true,
+          defaultShift: {
+            select: {
+              defaultOffDays: true,
+            },
+          },
+        },
+      },
+    },
+  });
+
+  const eligibleByEmployee = new Map<
+    string,
+    { defaultShiftId: string; defaultOffDays: number[] }
+  >();
+  for (const t of tenures) {
+    eligibleByEmployee.set(t.employeeId, {
+      defaultShiftId: t.employee.defaultShiftId,
+      defaultOffDays: t.employee.defaultShift.defaultOffDays,
+    });
+  }
+
+  if (eligibleByEmployee.size === 0) {
+    await writeAuditLog(
+      {
+        actorId,
+        action: "ATTENDANCE_DAY_FINALIZED",
+        entityType: "AttendanceRecord",
+        entityId: targetDateStr,
+        afterJson: { date: targetDateStr, createdCount: 0, totalEligible: 0 },
+      },
+      tx,
+    );
+    return { date: targetDateStr, createdCount: 0 };
+  }
+
+  const existingRecords = await tx.attendanceRecord.findMany({
+    where: {
+      attendanceDate: targetDate,
+      employeeId: { in: Array.from(eligibleByEmployee.keys()) },
+    },
+    select: { employeeId: true },
+  });
+  const existingEmployeeIds = new Set(existingRecords.map((r) => r.employeeId));
+
+  const holiday = await tx.publicHoliday.findFirst({
+    where: { date: targetDate, isActive: true },
+    select: { id: true },
+  });
+  const isHoliday = Boolean(holiday);
+  const dayOfWeek = getDhakaDayOfWeek(targetDateStr);
+
+  const rowsToCreate: Prisma.AttendanceRecordCreateManyInput[] = [];
+  for (const [employeeId, info] of eligibleByEmployee.entries()) {
+    if (existingEmployeeIds.has(employeeId)) {
+      continue;
+    }
+
+    // TODO(leave): check approved LeaveRequest for (employeeId, targetDate) -> ON_LEAVE
+    const status = isHoliday
+      ? AttendanceStatus.HOLIDAY
+      : info.defaultOffDays.includes(dayOfWeek)
+        ? AttendanceStatus.WEEKEND
+        : AttendanceStatus.ABSENT;
+
+    rowsToCreate.push({
+      employeeId,
+      shiftId: info.defaultShiftId,
+      attendanceDate: targetDate,
+      status,
+      lateMinutes: 0,
+      workedMinutes: 0,
+    });
+  }
+
+  const created =
+    rowsToCreate.length > 0
+      ? await tx.attendanceRecord.createMany({
+          data: rowsToCreate,
+          skipDuplicates: true,
+        })
+      : { count: 0 };
+
+  await writeAuditLog(
+    {
+      actorId,
+      action: "ATTENDANCE_DAY_FINALIZED",
+      entityType: "AttendanceRecord",
+      entityId: targetDateStr,
+      afterJson: {
+        date: targetDateStr,
+        createdCount: created.count,
+        totalEligible: eligibleByEmployee.size,
+      },
+    },
+    tx,
+  );
+
+  return { date: targetDateStr, createdCount: created.count };
+}
+
+/**
+ * Idempotently generates ABSENT / WEEKEND / HOLIDAY records for a completed past day
+ * using EmploymentHistory to determine employment on that date.
+ */
+export async function finalizeAttendanceDay(
+  actor: AuthUser,
+  rawInput?: { date?: string },
+  db: PrismaClient = prisma,
+  options?: ClockOptions,
+) {
+  if (!hasPermission(actor.role, "attendance:override")) {
+    throw new ForbiddenError();
+  }
+
+  const parsed = finalizeAttendanceSchema.parse(rawInput ?? {});
+  const nowUtc = (options?.now ?? (() => new Date()))();
+  const todayDhaka = toDhakaDateString(nowUtc);
+  const targetDateStr = parsed.date ?? addDaysToDateString(todayDhaka, -1);
+
+  if (targetDateStr >= todayDhaka) {
+    throw new ValidationError("Cannot finalize today or a future date.");
+  }
+
+  return db.$transaction((tx) =>
+    finalizeSingleDayTx(tx, targetDateStr, actor.id),
+  );
+}
+
+/**
+ * Self-healing range finalization (up to 31 days per run) for missed days.
+ */
+export async function finalizeAttendanceRange(
+  actor: AuthUser,
+  rawInput: FinalizeAttendanceInput,
+  db: PrismaClient = prisma,
+  options?: ClockOptions,
+) {
+  if (!hasPermission(actor.role, "attendance:override")) {
+    throw new ForbiddenError();
+  }
+
+  const parsed = finalizeAttendanceSchema.parse(rawInput);
+  if (!parsed.fromDate || !parsed.toDate) {
+    throw new ValidationError("Both fromDate and toDate are required.");
+  }
+
+  const nowUtc = (options?.now ?? (() => new Date()))();
+  const todayDhaka = toDhakaDateString(nowUtc);
+
+  if (parsed.toDate >= todayDhaka) {
+    throw new ValidationError("Cannot finalize today or a future date.");
+  }
+
+  const fromDate = parsed.fromDate;
+  const toDate = parsed.toDate;
+  const totalDays = countDaysInclusive(fromDate, toDate);
+  if (totalDays > 31) {
+    throw new ValidationError(
+      "Catch-up finalization range cannot exceed 31 days",
+    );
+  }
+
+  return db.$transaction(async (tx) => {
+    const days: Array<{ date: string; createdCount: number }> = [];
+    let totalCreatedCount = 0;
+
+    for (let offset = 0; offset < totalDays; offset += 1) {
+      const dateStr = addDaysToDateString(fromDate, offset);
+      const res = await finalizeSingleDayTx(tx, dateStr, actor.id);
+      days.push(res);
+      totalCreatedCount += res.createdCount;
+    }
+
+    return {
+      fromDate,
+      toDate,
+      totalCreatedCount,
+      days,
+    };
+  });
+}
+
+/**
+ * HR manual override for an employee's attendance record on a given date.
+ */
+export async function overrideAttendance(
+  actor: AuthUser,
+  rawInput: OverrideAttendanceInput,
+  db: PrismaClient = prisma,
+  options?: ClockOptions,
+) {
+  if (!hasPermission(actor.role, "attendance:override")) {
+    throw new ForbiddenError();
+  }
+
+  const input = overrideAttendanceSchema.parse(rawInput);
+  const nowUtc = (options?.now ?? (() => new Date()))();
+
+  if (actor.employeeId && actor.employeeId === input.employeeId) {
+    throw new ForbiddenError("You cannot override your own attendance record.");
+  }
+
+  // TODO(payroll): reject if input.attendanceDate falls in a payroll-locked period.
+
+  const checkInAt = input.checkInAt ?? null;
+  const checkOutAt = input.checkOutAt ?? null;
+
+  if (
+    (checkInAt && checkInAt.getTime() > nowUtc.getTime()) ||
+    (checkOutAt && checkOutAt.getTime() > nowUtc.getTime())
+  ) {
+    throw new ValidationError("Override timestamps cannot be in the future.");
+  }
+
+  const attendanceDate = parseDateOnlyToUtcMidnight(input.attendanceDate);
+
+  const employee = await db.employee.findUnique({
+    where: { id: input.employeeId },
+    include: { defaultShift: true },
+  });
+
+  if (!employee) {
+    throw new NotFoundError("Employee not found.");
+  }
+
+  const activeTenure = await db.employmentHistory.findFirst({
+    where: {
+      employeeId: employee.id,
+      joiningDate: { lte: attendanceDate },
+      OR: [{ exitDate: null }, { exitDate: { gte: attendanceDate } }],
+    },
+  });
+
+  if (!activeTenure) {
+    throw new ValidationError(
+      "Cannot override attendance before joining date or outside an active employment tenure.",
+    );
+  }
+
+  const shift = employee.defaultShift;
+  const isOffDayOrHoliday =
+    input.status === AttendanceStatus.WEEKEND ||
+    input.status === AttendanceStatus.HOLIDAY ||
+    input.status === AttendanceStatus.ON_LEAVE;
+
+  const lateMinutes = checkInAt
+    ? calculateLateStatusAndMinutes(
+        checkInAt,
+        getShiftWindowUtc(input.attendanceDate, shift),
+        isOffDayOrHoliday,
+      ).lateMinutes
+    : 0;
+
+  const workedMinutes =
+    checkInAt && checkOutAt ? calculateWorkedMinutes(checkInAt, checkOutAt) : 0;
+
+  return db.$transaction(async (tx) => {
+    const existing = await tx.attendanceRecord.findUnique({
+      where: {
+        employeeId_attendanceDate: {
+          employeeId: employee.id,
+          attendanceDate,
+        },
+      },
+    });
+
+    const beforeJson: Prisma.InputJsonValue = existing
+      ? {
+          status: existing.status,
+          checkInAt: existing.checkInAt?.toISOString() ?? null,
+          checkOutAt: existing.checkOutAt?.toISOString() ?? null,
+          lateMinutes: existing.lateMinutes,
+          workedMinutes: existing.workedMinutes,
+          isOverridden: existing.isOverridden,
+          overrideReason: existing.overrideReason,
+        }
+      : { nonexistent: true };
+
+    const saved = await tx.attendanceRecord.upsert({
+      where: {
+        employeeId_attendanceDate: {
+          employeeId: employee.id,
+          attendanceDate,
+        },
+      },
+      update: {
+        checkInAt,
+        checkOutAt,
+        status: input.status,
+        lateMinutes,
+        workedMinutes,
+        isOverridden: true,
+        overrideReason: input.overrideReason,
+        overriddenById: actor.id,
+        overriddenAt: nowUtc,
+      },
+      create: {
+        employeeId: employee.id,
+        shiftId: employee.defaultShiftId,
+        attendanceDate,
+        checkInAt,
+        checkOutAt,
+        status: input.status,
+        lateMinutes,
+        workedMinutes,
+        isOverridden: true,
+        overrideReason: input.overrideReason,
+        overriddenById: actor.id,
+        overriddenAt: nowUtc,
+      },
+    });
+
+    const afterJson: Prisma.InputJsonValue = {
+      status: saved.status,
+      checkInAt: saved.checkInAt?.toISOString() ?? null,
+      checkOutAt: saved.checkOutAt?.toISOString() ?? null,
+      lateMinutes: saved.lateMinutes,
+      workedMinutes: saved.workedMinutes,
+      isOverridden: saved.isOverridden,
+      overrideReason: saved.overrideReason,
+    };
+
+    await writeAuditLog(
+      {
+        actorId: actor.id,
+        action: "ATTENDANCE_OVERRIDDEN",
+        entityType: "AttendanceRecord",
+        entityId: saved.id,
+        beforeJson,
+        afterJson,
+      },
+      tx,
+    );
+
+    return saved;
+  });
+}
+
+/**
+ * Recomputes un-punched, non-overridden system rows for a date after holiday changes.
+ */
+async function recomputeSystemRowsForDate(
+  tx: Prisma.TransactionClient,
+  targetDateStr: string,
+): Promise<number> {
+  const targetDate = parseDateOnlyToUtcMidnight(targetDateStr);
+  const holiday = await tx.publicHoliday.findFirst({
+    where: { date: targetDate, isActive: true },
+    select: { id: true },
+  });
+  const hasActiveHoliday = Boolean(holiday);
+  const dayOfWeek = getDhakaDayOfWeek(targetDateStr);
+
+  const systemRows = await tx.attendanceRecord.findMany({
+    where: {
+      attendanceDate: targetDate,
+      isOverridden: false,
+      checkInAt: null,
+    },
+    select: {
+      id: true,
+      employeeId: true,
+      status: true,
+      shift: {
+        select: {
+          defaultOffDays: true,
+        },
+      },
+    },
+  });
+
+  const idsByNextStatus = new Map<AttendanceStatus, string[]>();
+  let recomputedCount = 0;
+
+  for (const row of systemRows) {
+    // TODO(leave): preserve ON_LEAVE if an approved LeaveRequest exists for (row.employeeId, targetDate)
+    if (row.status === AttendanceStatus.ON_LEAVE) {
+      continue;
+    }
+
+    const nextStatus = hasActiveHoliday
+      ? AttendanceStatus.HOLIDAY
+      : row.shift.defaultOffDays.includes(dayOfWeek)
+        ? AttendanceStatus.WEEKEND
+        : AttendanceStatus.ABSENT;
+
+    if (row.status !== nextStatus) {
+      const ids = idsByNextStatus.get(nextStatus) ?? [];
+      ids.push(row.id);
+      idsByNextStatus.set(nextStatus, ids);
+      recomputedCount += 1;
+    }
+  }
+
+  for (const [status, ids] of idsByNextStatus.entries()) {
+    await tx.attendanceRecord.updateMany({
+      where: { id: { in: ids } },
+      data: { status },
+    });
+  }
+
+  return recomputedCount;
+}
+
+export async function listPublicHolidays(
+  actor: AuthUser,
+  rawQuery?: { year?: number; includeArchived?: boolean },
+  db: PrismaClient = prisma,
+) {
+  if (
+    !hasPermission(actor.role, "attendance:read") &&
+    !hasPermission(actor.role, "holidays:manage")
+  ) {
+    throw new ForbiddenError();
+  }
+
+  const query = publicHolidayListQuerySchema.parse(rawQuery ?? {});
+
+  return db.publicHoliday.findMany({
+    where: {
+      ...(query.year ? { year: query.year } : {}),
+      ...(query.includeArchived ? {} : { isActive: true }),
+    },
+    orderBy: [{ date: "asc" }, { id: "asc" }],
+  });
+}
+
+export async function createPublicHoliday(
+  actor: AuthUser,
+  rawInput: CreatePublicHolidayInput,
+  db: PrismaClient = prisma,
+  options?: { beforeCommitHookForTest?: () => Promise<void> | void },
+) {
+  if (!hasPermission(actor.role, "holidays:manage")) {
+    throw new ForbiddenError();
+  }
+
+  const input = createPublicHolidaySchema.parse(rawInput);
+  const dateUtc = parseDateOnlyToUtcMidnight(input.date);
+  const year = dateUtc.getUTCFullYear();
+
+  try {
+    return await db.$transaction(async (tx) => {
+      const created = await tx.publicHoliday.create({
+        data: {
+          name: input.name,
+          date: dateUtc,
+          year,
+          isLunar: input.isLunar,
+          notes: input.notes ?? null,
+          isActive: true,
+        },
+      });
+
+      const recomputedCount = await recomputeSystemRowsForDate(tx, input.date);
+      if (options?.beforeCommitHookForTest) {
+        await options.beforeCommitHookForTest();
+      }
+
+      await writeAuditLog(
+        {
+          actorId: actor.id,
+          action: "PUBLIC_HOLIDAY_CREATED",
+          entityType: "PublicHoliday",
+          entityId: created.id,
+          afterJson: {
+            name: created.name,
+            date: input.date,
+            isLunar: created.isLunar,
+            recomputedCount,
+          },
+        },
+        tx,
+      );
+
+      return { holiday: created, recomputedCount };
+    });
+  } catch (error) {
+    if (isUniqueConstraintError(error)) {
+      throw new ConflictError("A public holiday already exists on this date.");
+    }
+    throw error;
+  }
+}
+
+export async function updatePublicHoliday(
+  actor: AuthUser,
+  rawInput: UpdatePublicHolidayInput,
+  db: PrismaClient = prisma,
+) {
+  if (!hasPermission(actor.role, "holidays:manage")) {
+    throw new ForbiddenError();
+  }
+
+  const input = updatePublicHolidaySchema.parse(rawInput);
+  const newDateUtc = parseDateOnlyToUtcMidnight(input.date);
+  const year = newDateUtc.getUTCFullYear();
+
+  try {
+    return await db.$transaction(async (tx) => {
+      const existing = await tx.publicHoliday.findUnique({
+        where: { id: input.id },
+      });
+      if (!existing) {
+        throw new NotFoundError("Public holiday not found.");
+      }
+
+      const oldDateStr = toDhakaDateString(existing.date);
+
+      const updated = await tx.publicHoliday.update({
+        where: { id: input.id },
+        data: {
+          name: input.name,
+          date: newDateUtc,
+          year,
+          isLunar: input.isLunar,
+          notes: input.notes ?? null,
+        },
+      });
+
+      let recomputedCount = await recomputeSystemRowsForDate(tx, input.date);
+      if (oldDateStr !== input.date) {
+        recomputedCount += await recomputeSystemRowsForDate(tx, oldDateStr);
+      }
+
+      await writeAuditLog(
+        {
+          actorId: actor.id,
+          action: "PUBLIC_HOLIDAY_UPDATED",
+          entityType: "PublicHoliday",
+          entityId: updated.id,
+          beforeJson: {
+            name: existing.name,
+            date: oldDateStr,
+            isLunar: existing.isLunar,
+          },
+          afterJson: {
+            name: updated.name,
+            date: input.date,
+            isLunar: updated.isLunar,
+            recomputedCount,
+          },
+        },
+        tx,
+      );
+
+      return { holiday: updated, recomputedCount };
+    });
+  } catch (error) {
+    if (isUniqueConstraintError(error)) {
+      throw new ConflictError("A public holiday already exists on this date.");
+    }
+    throw error;
+  }
+}
+
+export async function togglePublicHolidayArchive(
+  actor: AuthUser,
+  rawInput: { id: string; isActive: boolean },
+  db: PrismaClient = prisma,
+) {
+  if (!hasPermission(actor.role, "holidays:manage")) {
+    throw new ForbiddenError();
+  }
+
+  const input = togglePublicHolidayArchiveSchema.parse(rawInput);
+
+  return db.$transaction(async (tx) => {
+    const existing = await tx.publicHoliday.findUnique({
+      where: { id: input.id },
+    });
+    if (!existing) {
+      throw new NotFoundError("Public holiday not found.");
+    }
+
+    const updated = await tx.publicHoliday.update({
+      where: { id: input.id },
+      data: { isActive: input.isActive },
+    });
+
+    const dateStr = toDhakaDateString(updated.date);
+    const recomputedCount = await recomputeSystemRowsForDate(tx, dateStr);
+
+    await writeAuditLog(
+      {
+        actorId: actor.id,
+        action: input.isActive
+          ? "PUBLIC_HOLIDAY_UNARCHIVED"
+          : "PUBLIC_HOLIDAY_ARCHIVED",
+        entityType: "PublicHoliday",
+        entityId: updated.id,
+        beforeJson: { isActive: existing.isActive },
+        afterJson: { isActive: updated.isActive, recomputedCount },
+      },
+      tx,
+    );
+
+    return { holiday: updated, recomputedCount };
+  });
+}
+
+export async function getMyAttendance(
+  actor: AuthUser,
+  rawQuery?: MyAttendanceQuery,
+  db: PrismaClient = prisma,
+  options?: ClockOptions,
+) {
+  if (!hasPermission(actor.role, "attendance:read")) {
+    throw new ForbiddenError();
+  }
+
+  const parsed = myAttendanceQuerySchema.parse(rawQuery ?? {});
+  const nowUtc = (options?.now ?? (() => new Date()))();
+  const month = parsed.month ?? toDhakaDateString(nowUtc).slice(0, 7);
+
+  if (!actor.employeeId) {
+    return {
+      hasEmployeeProfile: false as const,
+      month,
+      todayRecord: null,
+      openRecord: null,
+      records: [],
+      summary: emptyMonthlySummary(),
+    };
+  }
+
+  const { fromUtc, toUtc } = getMonthDateRange(month);
+  const employee = await db.employee.findUnique({
+    where: { id: actor.employeeId },
+    select: {
+      id: true,
+      status: true,
+      defaultShift: { select: ATTENDANCE_SHIFT_SELECT },
+    },
+  });
+
+  if (!employee) {
+    return {
+      hasEmployeeProfile: false as const,
+      month,
+      todayRecord: null,
+      openRecord: null,
+      records: [],
+      summary: emptyMonthlySummary(),
+    };
+  }
+
+  const records = await db.attendanceRecord.findMany({
+    where: {
+      employeeId: employee.id,
+      attendanceDate: { gte: fromUtc, lte: toUtc },
+    },
+    include: {
+      shift: { select: ATTENDANCE_SHIFT_SELECT },
+    },
+    orderBy: [{ attendanceDate: "asc" }, { id: "asc" }],
+  });
+
+  const lookbackStart = new Date(
+    nowUtc.getTime() - OPEN_RECORD_LOOKBACK_HOURS * MS_PER_HOUR,
+  );
+  const openRecord = await db.attendanceRecord.findFirst({
+    where: {
+      employeeId: employee.id,
+      checkOutAt: null,
+      checkInAt: { not: null, gte: lookbackStart, lte: nowUtc },
+    },
+    include: { shift: { select: ATTENDANCE_SHIFT_SELECT } },
+    orderBy: { checkInAt: "desc" },
+  });
+
+  const todayDateStr = resolveCheckInAttendanceDate(
+    nowUtc,
+    employee.defaultShift,
+  );
+  const todayRecord = await db.attendanceRecord.findUnique({
+    where: {
+      employeeId_attendanceDate: {
+        employeeId: employee.id,
+        attendanceDate: parseDateOnlyToUtcMidnight(todayDateStr),
+      },
+    },
+    include: { shift: { select: ATTENDANCE_SHIFT_SELECT } },
+  });
+
+  return {
+    hasEmployeeProfile: true as const,
+    month,
+    shift: employee.defaultShift,
+    todayRecord,
+    openRecord,
+    records: records.map((r) => ({
+      ...r,
+      isIncomplete: isIncompleteAttendanceRecord(r, nowUtc),
+    })),
+    summary: computeMonthlySummary(records, nowUtc),
+  };
+}
+
+export async function getTeamAttendance(
+  actor: AuthUser,
+  rawQuery?: Partial<TeamAttendanceQuery>,
+  db: PrismaClient = prisma,
+  options?: ClockOptions,
+) {
+  if (!hasPermission(actor.role, "attendance:read")) {
+    throw new ForbiddenError();
+  }
+
+  const scope = getAccessScope(actor, "attendance");
+  if (scope !== "team" && scope !== "all") {
+    throw new ForbiddenError("Only managers and HR can view team attendance.");
+  }
+
+  const parsed = teamAttendanceQuerySchema.parse(rawQuery ?? {});
+  const nowUtc = (options?.now ?? (() => new Date()))();
+  const month = parsed.month ?? toDhakaDateString(nowUtc).slice(0, 7);
+  const { fromUtc, toUtc } = getMonthDateRange(month);
+
+  if (parsed.employeeId) {
+    const target = await db.employee.findUnique({
+      where: { id: parsed.employeeId },
+      select: { id: true, departmentId: true, managerId: true },
+    });
+    if (!target) {
+      throw new NotFoundError("Employee not found.");
+    }
+    if (scope === "team" && !isInManagersTeam(actor, target)) {
+      throw new ForbiddenError(
+        "You do not have permission to view this employee's attendance.",
+      );
+    }
+  }
+
+  const teamWhere: Prisma.EmployeeWhereInput =
+    scope === "all"
+      ? {
+          status: EmployeeStatus.ACTIVE,
+          ...(parsed.employeeId ? { id: parsed.employeeId } : {}),
+        }
+      : {
+          status: EmployeeStatus.ACTIVE,
+          ...(parsed.employeeId ? { id: parsed.employeeId } : {}),
+          OR: [
+            ...(actor.employeeId ? [{ managerId: actor.employeeId }] : []),
+            ...(actor.headedDepartmentIds.length > 0
+              ? [{ departmentId: { in: actor.headedDepartmentIds } }]
+              : []),
+          ],
+        };
+
+  if (
+    scope === "team" &&
+    !actor.employeeId &&
+    actor.headedDepartmentIds.length === 0
+  ) {
+    return { month, members: [], records: [] };
+  }
+
+  const members = await db.employee.findMany({
+    where: teamWhere,
+    select: ATTENDANCE_EMPLOYEE_SELECT,
+    orderBy: [{ employeeCode: "asc" }, { id: "asc" }],
+  });
+
+  const memberIds = members.map((m) => m.id);
+  const records =
+    memberIds.length > 0
+      ? await db.attendanceRecord.findMany({
+          where: {
+            employeeId: { in: memberIds },
+            attendanceDate: { gte: fromUtc, lte: toUtc },
+          },
+          include: {
+            employee: { select: ATTENDANCE_EMPLOYEE_SELECT },
+            shift: { select: ATTENDANCE_SHIFT_SELECT },
+          },
+          orderBy: [{ attendanceDate: "desc" }, { id: "asc" }],
+        })
+      : [];
+
+  const recordsByEmployee = new Map<string, typeof records>();
+  for (const r of records) {
+    const list = recordsByEmployee.get(r.employeeId) ?? [];
+    list.push(r);
+    recordsByEmployee.set(r.employeeId, list);
+  }
+
+  return {
+    month,
+    members: members.map((m) => ({
+      employee: m,
+      summary: computeMonthlySummary(recordsByEmployee.get(m.id) ?? [], nowUtc),
+    })),
+    records: records.map((r) => ({
+      ...r,
+      isIncomplete: isIncompleteAttendanceRecord(r, nowUtc),
+    })),
+  };
+}
+
+export async function getCompanyAttendance(
+  actor: AuthUser,
+  rawQuery?: Partial<CompanyAttendanceQuery>,
+  db: PrismaClient = prisma,
+  options?: ClockOptions,
+) {
+  if (!hasPermission(actor.role, "attendance:read")) {
+    throw new ForbiddenError();
+  }
+
+  const scope = getAccessScope(actor, "attendance");
+  if (scope !== "all") {
+    throw new ForbiddenError(
+      "Only HR Admin and Super Admin can view company attendance.",
+    );
+  }
+
+  const parsed = companyAttendanceQuerySchema.parse(rawQuery ?? {});
+  const nowUtc = (options?.now ?? (() => new Date()))();
+  const defaultMonth = getMonthDateRange(toDhakaDateString(nowUtc).slice(0, 7));
+
+  const fromDateStr = parsed.from ?? defaultMonth.fromDateStr;
+  const toDateStr = parsed.to ?? defaultMonth.toDateStr;
+
+  if (fromDateStr > toDateStr) {
+    throw new ValidationError("End date must be on or after start date");
+  }
+  if (countDaysInclusive(fromDateStr, toDateStr) > MAX_COMPANY_RANGE_DAYS) {
+    throw new ValidationError(
+      `Date range cannot exceed ${MAX_COMPANY_RANGE_DAYS} days`,
+    );
+  }
+
+  const fromUtc = parseDateOnlyToUtcMidnight(fromDateStr);
+  const toUtc = parseDateOnlyToUtcMidnight(toDateStr);
+
+  const employeeFilter: Prisma.EmployeeWhereInput = {
+    ...(parsed.departmentId ? { departmentId: parsed.departmentId } : {}),
+    ...(parsed.search
+      ? {
+          OR: [
+            { firstName: { contains: parsed.search, mode: "insensitive" } },
+            { lastName: { contains: parsed.search, mode: "insensitive" } },
+            { employeeCode: { contains: parsed.search, mode: "insensitive" } },
+          ],
+        }
+      : {}),
+  };
+
+  const where: Prisma.AttendanceRecordWhereInput = {
+    attendanceDate: { gte: fromUtc, lte: toUtc },
+    ...(parsed.status ? { status: parsed.status } : {}),
+    ...(Object.keys(employeeFilter).length > 0
+      ? { employee: employeeFilter }
+      : {}),
+  };
+
+  const total = await db.attendanceRecord.count({ where });
+  const totalPages = Math.max(1, Math.ceil(total / parsed.pageSize));
+  const page = Math.min(parsed.page, totalPages);
+
+  const items = await db.attendanceRecord.findMany({
+    where,
+    include: {
+      employee: { select: ATTENDANCE_EMPLOYEE_SELECT },
+      shift: { select: ATTENDANCE_SHIFT_SELECT },
+    },
+    orderBy: [{ attendanceDate: "desc" }, { id: "asc" }],
+    skip: (page - 1) * parsed.pageSize,
+    take: parsed.pageSize,
+  });
+
+  const allMatchingForSummary = await db.attendanceRecord.findMany({
+    where,
+    select: {
+      status: true,
+      workedMinutes: true,
+      checkInAt: true,
+      checkOutAt: true,
+      attendanceDate: true,
+      shift: { select: ATTENDANCE_SHIFT_SELECT },
+    },
+  });
+
+  return {
+    from: fromDateStr,
+    to: toDateStr,
+    items: items.map((r) => ({
+      ...r,
+      isIncomplete: isIncompleteAttendanceRecord(r, nowUtc),
+    })),
+    total,
+    page,
+    pageSize: parsed.pageSize,
+    totalPages,
+    summary: computeMonthlySummary(allMatchingForSummary, nowUtc),
+  };
 }

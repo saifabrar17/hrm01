@@ -25,6 +25,7 @@ describe("permissions map", () => {
     );
     expect(hasPermission(Role.HR_ADMIN, "audit:read_hr")).toBe(true);
     expect(hasPermission(Role.HR_ADMIN, "leave:approve_hr")).toBe(true);
+    expect(hasPermission(Role.HR_ADMIN, "holidays:manage")).toBe(true);
 
     expect(hasPermission(Role.HR_ADMIN, "users:manage")).toBe(false);
     expect(hasPermission(Role.HR_ADMIN, "settings:manage_global")).toBe(false);
@@ -47,10 +48,21 @@ describe("permissions map", () => {
     expect(hasPermission(Role.MANAGER, "leave:approve_manager")).toBe(true);
     expect(hasPermission(Role.MANAGER, "leave:approve_hr")).toBe(false);
     expect(hasPermission(Role.MANAGER, "employees:write")).toBe(false);
+    expect(hasPermission(Role.MANAGER, "holidays:manage")).toBe(false);
+    expect(hasPermission(Role.MANAGER, "attendance:override")).toBe(false);
 
     expect(hasPermission(Role.EMPLOYEE, "leave:apply")).toBe(true);
     expect(hasPermission(Role.EMPLOYEE, "attendance:checkin")).toBe(true);
     expect(hasPermission(Role.EMPLOYEE, "leave:approve_manager")).toBe(false);
     expect(hasPermission(Role.EMPLOYEE, "departments:write")).toBe(false);
+    expect(hasPermission(Role.EMPLOYEE, "holidays:manage")).toBe(false);
+    expect(hasPermission(Role.EMPLOYEE, "attendance:override")).toBe(false);
+  });
+
+  it("grants holidays:manage to SUPER_ADMIN and HR_ADMIN only", () => {
+    expect(hasPermission(Role.SUPER_ADMIN, "holidays:manage")).toBe(true);
+    expect(hasPermission(Role.HR_ADMIN, "holidays:manage")).toBe(true);
+    expect(hasPermission(Role.MANAGER, "holidays:manage")).toBe(false);
+    expect(hasPermission(Role.EMPLOYEE, "holidays:manage")).toBe(false);
   });
 });

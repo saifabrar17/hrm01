@@ -23,6 +23,7 @@ export const ALL_PERMISSIONS = [
   "leave:approve_hr",
   "leave:approve_manager",
   "leave:policy_write",
+  "holidays:manage",
 ] as const;
 
 export type Permission = (typeof ALL_PERMISSIONS)[number];
@@ -52,6 +53,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly Permission[]>> = {
     "leave:read",
     "leave:approve_hr",
     "leave:policy_write",
+    "holidays:manage",
   ],
   [Role.MANAGER]: [
     "departments:read",

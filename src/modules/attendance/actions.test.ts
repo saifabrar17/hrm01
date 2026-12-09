@@ -40,9 +40,15 @@ vi.mock("@/modules/auth/dal", async () => {
 vi.mock("@/modules/attendance/service", () => ({
   checkIn: vi.fn(),
   checkOut: vi.fn(),
+  finalizeAttendanceDay: vi.fn(),
+  finalizeAttendanceRange: vi.fn(),
+  overrideAttendance: vi.fn(),
+  createPublicHoliday: vi.fn(),
+  updatePublicHoliday: vi.fn(),
+  togglePublicHolidayArchive: vi.fn(),
 }));
 
-describe("attendance punch Server Actions", () => {
+describe("attendance Server Actions RBAC", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -61,18 +67,56 @@ describe("attendance punch Server Actions", () => {
     const { checkInAction, checkOutAction } =
       await import("@/modules/attendance/actions");
 
-    const r1 = await checkInAction();
-    const r2 = await checkOutAction();
-
-    expect(r1).toEqual({
+    expect(await checkInAction()).toEqual({
       ok: false,
       error: "You do not have permission to perform this action",
     });
-    expect(r2).toEqual({
+    expect(await checkOutAction()).toEqual({
       ok: false,
       error: "You do not have permission to perform this action",
     });
   });
+
+  it.each([Role.EMPLOYEE, Role.MANAGER])(
+    "returns 403 ForbiddenError message for %s role on every attendance admin & holiday write action",
+    async (role) => {
+      mockGetCurrentUser.mockResolvedValue({
+        id: `user_${role.toLowerCase()}`,
+        email: `${role.toLowerCase()}@test.local`,
+        role,
+        employeeId: "emp_1",
+        departmentId: "dept_1",
+        managerId: null,
+        headedDepartmentIds: [],
+      });
+
+      const {
+        finalizeAttendanceAction,
+        overrideAttendanceAction,
+        createPublicHolidayAction,
+        updatePublicHolidayAction,
+        togglePublicHolidayArchiveAction,
+      } = await import("@/modules/attendance/actions");
+
+      const fd = new FormData();
+      const expected = {
+        ok: false,
+        error: "You do not have permission to perform this action",
+      };
+
+      expect(await finalizeAttendanceAction(fd)).toEqual(expected);
+      expect(await overrideAttendanceAction(fd)).toEqual(expected);
+      expect(await createPublicHolidayAction(fd)).toEqual(expected);
+      expect(await updatePublicHolidayAction(fd)).toEqual(expected);
+      expect(await togglePublicHolidayArchiveAction(fd)).toEqual(expected);
+
+      expect(serviceMod.finalizeAttendanceDay).not.toHaveBeenCalled();
+      expect(serviceMod.overrideAttendance).not.toHaveBeenCalled();
+      expect(serviceMod.createPublicHoliday).not.toHaveBeenCalled();
+      expect(serviceMod.updatePublicHoliday).not.toHaveBeenCalled();
+      expect(serviceMod.togglePublicHolidayArchive).not.toHaveBeenCalled();
+    },
+  );
 
   it("returns clear message when user has no linked employee profile", async () => {
     mockGetCurrentUser.mockResolvedValue({
