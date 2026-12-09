@@ -197,3 +197,4 @@ All views enforce server-side scope via `getAccessScope(actor, "attendance")` an
 5. **Geolocation / IP / Biometric Restrictions:** Web check-in does not restrict by office IP, GPS geofence, or biometric hardware.
 6. **Overtime Calculation:** Extra minutes beyond `shift.durationMinutes` are reflected in `workedMinutes` but not separately classified as overtime.
 7. **Scheduled Cron Runner:** `finalizeAttendanceDay` is idempotent and ready to invoke from a cron endpoint, but automated cron wiring is deferred until deployment setup.
+8. **16-Hour Open-Record Window Edge Case:** Because check-out looks back 16 hours for the most recent open record, a forgotten check-out from yesterday could attach a late punch to yesterday's record if the employee has not checked in today; a possible future refinement is bounding the window to `shift end + 6 hours`.
