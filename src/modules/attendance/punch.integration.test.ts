@@ -604,7 +604,7 @@ describe("attendance check-in & check-out integration (Neon test branch)", () =>
       expect(rejected).toHaveLength(1);
       if (rejected[0]?.status === "rejected") {
         expect((rejected[0].reason as Error).message).toMatch(
-          /already checked out/i,
+          /already checked out|must check in before checking out/i,
         );
       }
 

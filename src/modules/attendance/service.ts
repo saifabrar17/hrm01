@@ -56,6 +56,7 @@ import {
   toDhakaTimeString,
   type ShiftTimingInput,
 } from "@/modules/attendance/time";
+import { derivePunchCardState } from "@/modules/attendance/punch-state";
 
 export interface ClockOptions {
   now?: () => Date;
@@ -1073,12 +1074,24 @@ export async function getMyAttendance(
 
   const parsed = myAttendanceQuerySchema.parse(rawQuery ?? {});
   const nowUtc = (options?.now ?? (() => new Date()))();
-  const month = parsed.month ?? toDhakaDateString(nowUtc).slice(0, 7);
+  const todayDateStr = toDhakaDateString(nowUtc);
+  const month = parsed.month ?? todayDateStr.slice(0, 7);
 
   if (!actor.employeeId) {
     return {
       hasEmployeeProfile: false as const,
       month,
+      todayDateStr,
+      punchState: derivePunchCardState({
+        hasEmployeeProfile: false,
+        employeeStatus: null,
+        shift: null,
+        todayDateStr,
+        todayRecord: null,
+        openRecord: null,
+        isHoliday: false,
+        nowUtc,
+      }),
       todayRecord: null,
       openRecord: null,
       records: [],
@@ -1100,6 +1113,17 @@ export async function getMyAttendance(
     return {
       hasEmployeeProfile: false as const,
       month,
+      todayDateStr,
+      punchState: derivePunchCardState({
+        hasEmployeeProfile: false,
+        employeeStatus: null,
+        shift: null,
+        todayDateStr,
+        todayRecord: null,
+        openRecord: null,
+        isHoliday: false,
+        nowUtc,
+      }),
       todayRecord: null,
       openRecord: null,
       records: [],
@@ -1131,23 +1155,43 @@ export async function getMyAttendance(
     orderBy: { checkInAt: "desc" },
   });
 
-  const todayDateStr = resolveCheckInAttendanceDate(
+  const shiftTodayDateStr = resolveCheckInAttendanceDate(
     nowUtc,
     employee.defaultShift,
   );
-  const todayRecord = await db.attendanceRecord.findUnique({
-    where: {
-      employeeId_attendanceDate: {
-        employeeId: employee.id,
-        attendanceDate: parseDateOnlyToUtcMidnight(todayDateStr),
+  const shiftTodayDate = parseDateOnlyToUtcMidnight(shiftTodayDateStr);
+  const [todayRecord, todayHoliday] = await Promise.all([
+    db.attendanceRecord.findUnique({
+      where: {
+        employeeId_attendanceDate: {
+          employeeId: employee.id,
+          attendanceDate: shiftTodayDate,
+        },
       },
-    },
-    include: { shift: { select: ATTENDANCE_SHIFT_SELECT } },
+      include: { shift: { select: ATTENDANCE_SHIFT_SELECT } },
+    }),
+    db.publicHoliday.findFirst({
+      where: { date: shiftTodayDate, isActive: true },
+      select: { id: true },
+    }),
+  ]);
+
+  const punchState = derivePunchCardState({
+    hasEmployeeProfile: true,
+    employeeStatus: employee.status,
+    shift: employee.defaultShift,
+    todayDateStr: shiftTodayDateStr,
+    todayRecord,
+    openRecord,
+    isHoliday: Boolean(todayHoliday),
+    nowUtc,
   });
 
   return {
     hasEmployeeProfile: true as const,
     month,
+    todayDateStr: shiftTodayDateStr,
+    punchState,
     shift: employee.defaultShift,
     todayRecord,
     openRecord,

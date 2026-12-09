@@ -5,6 +5,7 @@ import {
   createPublicHolidaySchema,
   dateStringSchema,
   finalizeAttendanceSchema,
+  myAttendanceQuerySchema,
   overrideAttendanceSchema,
 } from "@/modules/attendance/schemas";
 
@@ -148,5 +149,18 @@ describe("attendance Zod schemas", () => {
         date: "16-12-2026",
       }),
     ).toThrow(/YYYY-MM-DD/);
+  });
+
+  it("validates ?month= in YYYY-MM (2000-2100) and rejects invalid/out-of-range months", () => {
+    expect(myAttendanceQuerySchema.parse({ month: "2026-12" })).toEqual({
+      month: "2026-12",
+    });
+    expect(myAttendanceQuerySchema.parse({ month: "" })).toEqual({
+      month: undefined,
+    });
+    expect(() => myAttendanceQuerySchema.parse({ month: "2027-13" })).toThrow();
+    expect(() => myAttendanceQuerySchema.parse({ month: "abc" })).toThrow();
+    expect(() => myAttendanceQuerySchema.parse({ month: "1900-01" })).toThrow();
+    expect(() => myAttendanceQuerySchema.parse({ month: "2101-01" })).toThrow();
   });
 });

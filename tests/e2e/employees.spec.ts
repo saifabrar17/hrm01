@@ -227,6 +227,9 @@ test.afterAll(async () => {
         where: { id: { in: empIds } },
         data: { managerId: null },
       });
+      await prisma.attendanceRecord.deleteMany({
+        where: { employeeId: { in: empIds } },
+      });
       await prisma.employmentHistory.deleteMany({
         where: { employeeId: { in: empIds } },
       });

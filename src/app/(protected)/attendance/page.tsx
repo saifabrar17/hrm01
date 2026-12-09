@@ -23,7 +23,11 @@ import {
 } from "@/modules/attendance/components/my-attendance-punch-card";
 import { myAttendanceQuerySchema } from "@/modules/attendance/schemas";
 import { getMyAttendance } from "@/modules/attendance/service";
-import { formatDhakaDate, formatDhakaTime } from "@/modules/attendance/time";
+import {
+  formatDhakaDate,
+  formatDhakaTime,
+  parseDateOnlyToUtcMidnight,
+} from "@/modules/attendance/time";
 import { requirePageUser } from "@/modules/auth/dal";
 
 export const instant = false;
@@ -130,7 +134,10 @@ export default async function MyAttendancePage({
       </div>
 
       <MyAttendancePunchCard
-        hasEmployeeProfile={data.hasEmployeeProfile}
+        punchState={data.punchState}
+        todayDateLabel={formatDhakaDate(
+          parseDateOnlyToUtcMidnight(data.todayDateStr),
+        )}
         shift={data.hasEmployeeProfile ? data.shift : undefined}
         openRecord={toPunchView(data.openRecord)}
         todayRecord={toPunchView(data.todayRecord)}

@@ -2,14 +2,18 @@ import Link from "next/link";
 import {
   Building2,
   Briefcase,
+  CalendarDays,
+  ClipboardList,
   Clock,
   LayoutDashboard,
   Users,
+  UsersRound,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { logoutAction } from "@/modules/auth/actions";
 import { requirePageUser } from "@/modules/auth/dal";
 import { hasPermission } from "@/modules/auth/permissions";
+import { getAccessScope } from "@/modules/auth/scope";
 
 export const instant = false;
 
@@ -19,6 +23,7 @@ export default async function ProtectedLayout({
   children: React.ReactNode;
 }) {
   const user = await requirePageUser();
+  const attendanceScope = getAccessScope(user, "attendance");
 
   const navItems = [
     {
@@ -32,6 +37,24 @@ export default async function ProtectedLayout({
       label: "Attendance",
       icon: Clock,
       visible: hasPermission(user.role, "attendance:read"),
+    },
+    {
+      href: "/attendance/team",
+      label: "Team Attendance",
+      icon: UsersRound,
+      visible: attendanceScope === "team" || attendanceScope === "all",
+    },
+    {
+      href: "/attendance/company",
+      label: "Company Attendance",
+      icon: ClipboardList,
+      visible: attendanceScope === "all",
+    },
+    {
+      href: "/attendance/holidays",
+      label: "Public Holidays",
+      icon: CalendarDays,
+      visible: hasPermission(user.role, "holidays:manage"),
     },
     {
       href: "/employees",

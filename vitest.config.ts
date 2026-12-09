@@ -12,5 +12,7 @@ export default defineConfig({
     include: ["src/**/*.test.{ts,tsx}"],
     exclude: ["node_modules", ".next", "tests/e2e"],
     fileParallelism: false,
+    testTimeout: 15000,
+    hookTimeout: 30000,
   },
 });

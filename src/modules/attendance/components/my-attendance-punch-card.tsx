@@ -13,6 +13,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { checkInAction, checkOutAction } from "@/modules/attendance/actions";
+import type { PunchCardUiState } from "@/modules/attendance/punch-state";
 
 export interface PunchCardRecordView {
   id: string;
@@ -27,7 +28,8 @@ export interface PunchCardRecordView {
 }
 
 interface MyAttendancePunchCardProps {
-  hasEmployeeProfile: boolean;
+  punchState: PunchCardUiState;
+  todayDateLabel: string;
   shift?: {
     name: string;
     code: string;
@@ -47,7 +49,8 @@ function formatWorked(minutes: number): string {
 }
 
 export function MyAttendancePunchCard({
-  hasEmployeeProfile,
+  punchState,
+  todayDateLabel,
   shift,
   openRecord,
   todayRecord,
@@ -57,11 +60,11 @@ export function MyAttendancePunchCard({
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  if (!hasEmployeeProfile) {
+  if (punchState.kind === "NO_EMPLOYEE") {
     return (
       <Card>
         <CardHeader>
-          <CardTitle>Today&apos;s Attendance</CardTitle>
+          <CardTitle>Today&apos;s Attendance ({todayDateLabel})</CardTitle>
           <CardDescription>Web Check-In / Check-Out</CardDescription>
         </CardHeader>
         <CardContent>
@@ -75,10 +78,6 @@ export function MyAttendancePunchCard({
   }
 
   const activeRecord = openRecord ?? todayRecord;
-  const canCheckOut = Boolean(openRecord);
-  const isDoneForToday = Boolean(
-    !openRecord && todayRecord && todayRecord.checkInLabel,
-  );
 
   function handleCheckIn() {
     setError(null);
@@ -112,7 +111,7 @@ export function MyAttendancePunchCard({
     <Card>
       <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <CardTitle>Today&apos;s Attendance</CardTitle>
+          <CardTitle>Today&apos;s Attendance ({todayDateLabel})</CardTitle>
           {shift ? (
             <CardDescription>
               Shift: {shift.name} ({shift.startTime} – {shift.endTime}{" "}
@@ -121,7 +120,7 @@ export function MyAttendancePunchCard({
           ) : null}
         </div>
         <div className="flex items-center gap-2">
-          {canCheckOut ? (
+          {punchState.kind === "CAN_CHECK_OUT" ? (
             <Button
               type="button"
               onClick={handleCheckOut}
@@ -130,8 +129,16 @@ export function MyAttendancePunchCard({
             >
               {isPending ? "Checking out..." : "Check Out"}
             </Button>
-          ) : isDoneForToday ? (
+          ) : punchState.kind === "COMPLETED" ? (
             <Badge variant="outline">Shift Completed</Badge>
+          ) : punchState.kind === "CHECK_IN_OPENS_AT" ? (
+            <Badge variant="secondary">
+              Check-in opens at {punchState.opensAtLabel}
+            </Badge>
+          ) : punchState.kind === "WEEKEND" ? (
+            <Badge variant="outline">WEEKEND</Badge>
+          ) : punchState.kind === "HOLIDAY" ? (
+            <Badge variant="outline">HOLIDAY</Badge>
           ) : (
             <Button type="button" onClick={handleCheckIn} disabled={isPending}>
               {isPending ? "Checking in..." : "Check In"}
@@ -196,6 +203,14 @@ export function MyAttendancePunchCard({
               </p>
             </div>
           </div>
+        ) : punchState.kind === "WEEKEND" ? (
+          <p className="text-muted-foreground text-sm">
+            Today is a scheduled weekly off-day.
+          </p>
+        ) : punchState.kind === "HOLIDAY" ? (
+          <p className="text-muted-foreground text-sm">
+            Today is a public holiday.
+          </p>
         ) : (
           <p className="text-muted-foreground text-sm">
             No punch recorded yet for today&apos;s shift.

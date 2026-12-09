@@ -1266,6 +1266,23 @@ describe("attendance finalize, override, holidays, scope & summary integration (
     },
   );
 
+  it("getMyAttendance server payload contains no sensitive employee fields", async () => {
+    const myView = await getMyAttendance(
+      empInTeamActor,
+      { month: "2026-12" },
+      db,
+      { now: () => new Date("2026-12-08T12:00:00.000Z") },
+    );
+
+    const serialized = JSON.stringify(myView);
+    expect(serialized).not.toContain("1234567890");
+    expect(serialized).not.toContain("+8801700000000");
+    expect(serialized).not.toContain("Secret Address");
+    expect(serialized).not.toContain("80000");
+    expect(myView).not.toHaveProperty("nid");
+    expect(myView).not.toHaveProperty("baseSalary");
+  });
+
   // --- RBAC 403 ---
 
   it("throws ForbiddenError (403) for EMPLOYEE on finalize, override, and holiday write services", async () => {

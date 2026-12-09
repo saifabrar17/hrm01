@@ -46,7 +46,11 @@ export const dateStringSchema = z
 export const monthStringSchema = z
   .string()
   .trim()
-  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Month must be in YYYY-MM format");
+  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Month must be in YYYY-MM format")
+  .refine((val) => {
+    const year = Number(val.slice(0, 4));
+    return year >= 2000 && year <= 2100;
+  }, "Month year must be between 2000 and 2100");
 
 export const myAttendanceQuerySchema = z.object({
   month: z.preprocess(emptyToUndefined, monthStringSchema.optional()),
