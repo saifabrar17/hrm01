@@ -18,7 +18,7 @@ import {
 } from "@/modules/auth/service";
 import {
   clearSessionCookie,
-  createSession,
+  setSessionCookie,
   SESSION_COOKIE_NAME,
 } from "@/modules/auth/session";
 
@@ -33,8 +33,10 @@ async function getRequestMeta(): Promise<{
   origin: string;
 }> {
   const h = await headers();
-  const forwardedFor = h.get("x-forwarded-for");
-  const ipAddress = forwardedFor?.split(",")[0]?.trim() ?? null;
+  const trustedIpHeader = process.env.TRUSTED_CLIENT_IP_HEADER;
+  const ipAddress = trustedIpHeader
+    ? (h.get(trustedIpHeader)?.trim() ?? null)
+    : null;
   const userAgent = h.get("user-agent");
   const host = h.get("host") ?? "localhost:3000";
   const proto = h.get("x-forwarded-proto") ?? "http";
@@ -61,16 +63,17 @@ export async function loginAction(
     password: parsed.data.password,
     next: parsed.data.next,
     ipAddress: meta.ipAddress,
+    session: { ipAddress: meta.ipAddress, userAgent: meta.userAgent },
   });
 
   if (!result.ok) {
     return { error: result.error };
   }
 
-  await createSession(result.data.userId, {
-    ipAddress: meta.ipAddress,
-    userAgent: meta.userAgent,
-  });
+  if (!result.data.sessionToken) {
+    return { error: "Invalid email or password" };
+  }
+  await setSessionCookie(result.data.sessionToken);
 
   redirect(result.data.redirectTo);
 }

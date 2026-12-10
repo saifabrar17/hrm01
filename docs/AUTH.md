@@ -177,7 +177,10 @@ Every security-relevant auth event writes to `AuditLog` using `AUTH_*` action na
 
 ## 9. Known Gaps (Deferred Post-Auth MVP)
 
-1. **Login & Reset Rate Limiting (required before production):** Per-IP / per-email brute-force throttling (e.g., Redis/Upstash or DB-backed sliding window) is not yet implemented.
-2. **Multi-Factor Authentication (2FA / TOTP):** Deferred to post-MVP.
-3. **Active Session Management UI:** Self-service "view and revoke individual devices" page is deferred (password change already revokes all other sessions).
-4. **Production Email Provider:** `EmailSender` uses `ConsoleEmailSender` in development; plug in Resend/SES/SMTP before production launch.
+1. **Multi-Factor Authentication (2FA / TOTP):** Deferred to post-MVP.
+2. **Active Session Management UI:** Self-service device revocation is deferred. Password changes revoke other sessions.
+
+## 10. Deployment Configuration
+
+- Apply the Prisma migrations before deploying. Login and password-reset requests use PostgreSQL-backed 15-minute rate limits per normalized email. Set `TRUSTED_CLIENT_IP_HEADER` to a header that the deployment proxy overwrites with a single client IP to also enforce per-IP limits.
+- Set `APP_ORIGIN` to the application's public HTTPS origin. Set `HRM_EMAIL_FROM` to a sender on a verified Resend domain and provide `RESEND_API_KEY` for transactional setup and reset emails. Development keeps the console email sender.

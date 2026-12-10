@@ -10,6 +10,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { EmailSender } from "@/lib/email";
 import { ConflictError, ForbiddenError } from "@/lib/errors";
 import { getTestPrisma } from "@/modules/auth/__tests__/test-db";
+import {
+  createDepartment,
+  setDepartmentArchiveStatus,
+} from "@/modules/departments/service";
 import { hashPassword } from "@/modules/auth/password";
 import type { AuthUser } from "@/modules/auth/scope";
 import { authenticateUser } from "@/modules/auth/service";
@@ -447,6 +451,56 @@ describe("employees write lifecycle integration (Neon test branch)", () => {
     ).rejects.toThrow(/create a login account/i);
   }, 15000);
 
+  it("keeps active assignments consistent when hire races department archival", async () => {
+    const department = await createDepartment(
+      hrActor,
+      {
+        name: `Race department ${runId}`,
+        code: `R${runId}`,
+      },
+      prisma,
+    );
+    try {
+      const outcomes = await Promise.allSettled([
+        createEmployee(
+          hrActor,
+          {
+            firstName: "Archive",
+            lastName: "Race",
+            workEmail: `archiverace.${runId}@test.local`,
+            departmentId: department.id,
+            designationId: desigId,
+            defaultShiftId: shiftId,
+            currentJoiningDate: new Date("2026-01-01"),
+            baseSalary: 50000,
+          },
+          prisma,
+        ),
+        setDepartmentArchiveStatus(
+          hrActor,
+          { id: department.id, isActive: false },
+          prisma,
+        ),
+      ]);
+      expect(
+        outcomes.filter((outcome) => outcome.status === "fulfilled"),
+      ).toHaveLength(1);
+      const saved = await prisma.department.findUniqueOrThrow({
+        where: { id: department.id },
+        select: { isActive: true, _count: { select: { employees: true } } },
+      });
+      expect(saved._count.employees).toBe(saved.isActive ? 1 : 0);
+    } finally {
+      await prisma.employmentHistory.deleteMany({
+        where: { employee: { departmentId: department.id } },
+      });
+      await prisma.employee.deleteMany({
+        where: { departmentId: department.id },
+      });
+      await prisma.department.delete({ where: { id: department.id } });
+    }
+  });
+
   it("rejects stale edits via optimistic concurrency (updatedAt)", async () => {
     const target = await createEmployee(
       hrActor,
@@ -529,6 +583,7 @@ describe("employees write lifecycle integration (Neon test branch)", () => {
     createdEmployeeIds.push(target.id);
     if (target.userId) createdUserIds.push(target.userId);
 
+    const oldSession = await createSessionRecord(target.userId!, {}, prisma);
     await updateEmployee(
       hrActor,
       {
@@ -552,6 +607,11 @@ describe("employees write lifecycle integration (Neon test branch)", () => {
       where: { id: target.userId! },
     });
     expect(syncedUser?.emailNormalized).toBe(`audit.new.${runId}@test.local`);
+    expect(syncedUser?.passwordResetTokenHash).toBeNull();
+    expect(syncedUser?.passwordResetExpiresAt).toBeNull();
+    await expect(
+      validateSession(oldSession.rawToken, prisma),
+    ).resolves.toBeNull();
 
     const empUpdatedLog = await prisma.auditLog.findFirst({
       where: { entityId: target.id, action: "EMPLOYEE_UPDATED" },
@@ -638,6 +698,22 @@ describe("employees write lifecycle integration (Neon test branch)", () => {
         prisma,
       ),
     ).rejects.toBeInstanceOf(ForbiddenError);
+
+    await expect(
+      updateEmployee(
+        hrActor,
+        {
+          ...otherHr,
+          workEmail: `changed.hr.${runId}@test.local`,
+          baseSalary: Number(otherHr.baseSalary),
+        },
+        prisma,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    const unchangedUser = await prisma.user.findUniqueOrThrow({
+      where: { id: otherHr.userId! },
+    });
+    expect(unchangedUser.email).toBe(otherHr.workEmail);
   });
 
   it("confirms probation employee, updates EmploymentHistory, and logs EMPLOYEE_CONFIRMED", async () => {
@@ -830,6 +906,23 @@ describe("employees write lifecycle integration (Neon test branch)", () => {
     expect(userAfterDeactivate?.passwordResetExpiresAt).toBeNull();
 
     const rehireSendSpy = vi.fn(async () => {});
+    await expect(
+      reactivateEmployee(
+        hrActor,
+        {
+          employeeId: emp.id,
+          joiningDate: new Date("2026-09-01T00:00:00.000Z"),
+          departmentId: deptId,
+          designationId: desigId,
+          defaultShiftId: shiftId,
+        },
+        prisma,
+        { sender: { sendPasswordResetEmail: rehireSendSpy } },
+      ),
+    ).rejects.toThrow(
+      "Rehire date must be after the previous employment tenure.",
+    );
+
     const reactivated = await reactivateEmployee(
       hrActor,
       {

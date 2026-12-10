@@ -19,10 +19,7 @@ export class ConsoleEmailSender implements EmailSender {
     payload: PasswordResetEmailPayload,
   ): Promise<void> {
     if (process.env.NODE_ENV === "production") {
-      console.warn(
-        "[email] Password reset requested in production without a configured email provider.",
-      );
-      return;
+      throw new Error("Console email delivery is disabled in production.");
     }
 
     console.info(
@@ -48,4 +45,69 @@ export class ConsoleEmailSender implements EmailSender {
   }
 }
 
-export const emailSender: EmailSender = new ConsoleEmailSender();
+class ResendEmailSender implements EmailSender {
+  async sendPasswordResetEmail(
+    payload: PasswordResetEmailPayload,
+  ): Promise<void> {
+    const apiKey = process.env.RESEND_API_KEY?.trim();
+    const from = process.env.HRM_EMAIL_FROM?.trim();
+    if (!apiKey || !from) {
+      throw new Error("Production password email is not configured.");
+    }
+
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from,
+        to: [payload.to],
+        subject: "Set or reset your HRM password",
+        text: `Use this link to set or reset your HRM password: ${payload.resetUrl}\n\nIf you did not request this email, you can ignore it.`,
+      }),
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) {
+      throw new Error(
+        `Password email provider returned HTTP ${response.status}.`,
+      );
+    }
+  }
+}
+
+export const emailSender: EmailSender =
+  process.env.NODE_ENV === "production"
+    ? new ResendEmailSender()
+    : new ConsoleEmailSender();
+
+export async function sendPasswordLink(
+  sender: EmailSender,
+  to: string,
+  token: string,
+  requestOrigin: string,
+) {
+  const configuredOrigin = process.env.APP_ORIGIN?.trim();
+  const origin = new URL(
+    configuredOrigin ||
+      (process.env.NODE_ENV === "production" ? "" : requestOrigin),
+  );
+  if (process.env.NODE_ENV === "production" && origin.protocol !== "https:") {
+    throw new Error("Production APP_ORIGIN must use HTTPS.");
+  }
+  const url = new URL("/reset-password", origin.origin);
+  url.searchParams.set("token", token);
+  await sender.sendPasswordResetEmail({ to, resetUrl: url.toString() });
+}
+
+export async function trySendPasswordLink(
+  ...args: Parameters<typeof sendPasswordLink>
+): Promise<void> {
+  try {
+    await sendPasswordLink(...args);
+  } catch {
+    console.error("[email] Password link delivery failed.");
+  }
+}

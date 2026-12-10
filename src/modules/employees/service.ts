@@ -1,7 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { EmployeeStatus, EmploymentType, Prisma, Role } from "@prisma/client";
 import { writeAuditLog } from "@/lib/audit";
-import { emailSender, type EmailSender } from "@/lib/email";
+import {
+  emailSender,
+  sendPasswordLink,
+  trySendPasswordLink,
+  type EmailSender,
+} from "@/lib/email";
 import {
   ConflictError,
   ForbiddenError,
@@ -9,6 +14,7 @@ import {
   ValidationError,
 } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
+import { serializableTransaction } from "@/lib/transaction";
 import { hashPassword } from "@/modules/auth/password";
 import { canManageTargetRole, hasPermission } from "@/modules/auth/permissions";
 import {
@@ -537,6 +543,62 @@ export async function getEmployeeProfile(
   };
 }
 
+async function validateAssignments(
+  tx: Prisma.TransactionClient,
+  input: {
+    departmentId: string;
+    designationId: string;
+    defaultShiftId: string;
+  },
+  inactiveEmployee?: {
+    departmentId: string;
+    designationId: string;
+    defaultShiftId: string;
+  },
+) {
+  const [dept, desig, shift] = await Promise.all([
+    tx.department.findUnique({
+      where: { id: input.departmentId },
+      select: { id: true, name: true, isActive: true },
+    }),
+    tx.designation.findUnique({
+      where: { id: input.designationId },
+      select: { id: true, title: true, isActive: true },
+    }),
+    tx.shift.findUnique({
+      where: { id: input.defaultShiftId },
+      select: { id: true, isActive: true },
+    }),
+  ]);
+  if (!dept || (!dept.isActive && inactiveEmployee?.departmentId !== dept.id)) {
+    throw new ValidationError("Selected department is invalid or archived.");
+  }
+  if (
+    !desig ||
+    (!desig.isActive && inactiveEmployee?.designationId !== desig.id)
+  ) {
+    throw new ValidationError("Selected designation is invalid or archived.");
+  }
+  if (
+    !shift ||
+    (!shift.isActive && inactiveEmployee?.defaultShiftId !== shift.id)
+  ) {
+    throw new ValidationError("Selected shift is invalid or inactive.");
+  }
+  return { dept, desig, shift };
+}
+
+function validateConfirmationDate(
+  joiningDate: Date,
+  confirmationDate?: Date | null,
+) {
+  if (confirmationDate && confirmationDate < joiningDate) {
+    throw new ValidationError(
+      "Confirmation date cannot precede the joining date.",
+    );
+  }
+}
+
 export async function createEmployee(
   actor: AuthUser,
   rawInput: CreateEmployeeInput,
@@ -553,6 +615,7 @@ export async function createEmployee(
   }
 
   const input = createEmployeeSchema.parse(rawInput);
+  validateConfirmationDate(input.currentJoiningDate, input.confirmationDate);
   const workEmail = input.workEmail.trim().toLowerCase();
 
   if (input.createLogin) {
@@ -575,35 +638,8 @@ export async function createEmployee(
     let rawSetupToken: string | null = null;
 
     try {
-      const created = await client.$transaction(async (tx) => {
-        const [dept, desig, shift] = await Promise.all([
-          tx.department.findUnique({
-            where: { id: input.departmentId },
-            select: { id: true, name: true, isActive: true },
-          }),
-          tx.designation.findUnique({
-            where: { id: input.designationId },
-            select: { id: true, title: true, isActive: true },
-          }),
-          tx.shift.findUnique({
-            where: { id: input.defaultShiftId },
-            select: { id: true, isActive: true },
-          }),
-        ]);
-
-        if (!dept || !dept.isActive) {
-          throw new ValidationError(
-            "Selected department is invalid or archived.",
-          );
-        }
-        if (!desig || !desig.isActive) {
-          throw new ValidationError(
-            "Selected designation is invalid or archived.",
-          );
-        }
-        if (!shift || !shift.isActive) {
-          throw new ValidationError("Selected shift is invalid or inactive.");
-        }
+      const created = await serializableTransaction(client, async (tx) => {
+        const { dept, desig, shift } = await validateAssignments(tx, input);
 
         const existingEmail = await tx.employee.findUnique({
           where: { workEmail },
@@ -729,11 +765,7 @@ export async function createEmployee(
       });
 
       if (rawSetupToken) {
-        const resetUrl = `${appOrigin}/reset-password?token=${encodeURIComponent(rawSetupToken)}`;
-        await sender.sendPasswordResetEmail({
-          to: workEmail,
-          resetUrl,
-        });
+        await trySendPasswordLink(sender, workEmail, rawSetupToken, appOrigin);
       }
 
       return created;
@@ -772,11 +804,11 @@ export async function updateEmployee(
   const workEmail = input.workEmail.trim().toLowerCase();
 
   try {
-    return await client.$transaction(async (tx) => {
+    return await serializableTransaction(client, async (tx) => {
       const existing = await tx.employee.findUnique({
         where: { id: input.id },
         include: {
-          user: { select: { id: true, role: true, email: true } },
+          user: { select: { id: true, role: true } },
         },
       });
 
@@ -798,6 +830,18 @@ export async function updateEmployee(
         input.userRole !== null &&
         existing.user !== null &&
         input.userRole !== existing.user.role;
+      const loginEmailChanged =
+        existing.user !== null && workEmail !== existing.workEmail;
+
+      if (
+        loginEmailChanged &&
+        existing.user &&
+        !canManageTargetRole(actor.role, existing.user.role)
+      ) {
+        throw new ForbiddenError(
+          "You do not have permission to change the login email for this user role.",
+        );
+      }
 
       // Conflict of interest: nobody edits their own salary or role.
       if (
@@ -831,6 +875,12 @@ export async function updateEmployee(
         }
       }
 
+      await validateAssignments(
+        tx,
+        input,
+        existing.status === EmployeeStatus.INACTIVE ? existing : undefined,
+      );
+
       const resolvedManagerId = input.managerId
         ? await validateAndPromoteManager(
             actor,
@@ -844,20 +894,27 @@ export async function updateEmployee(
         // TODO(leave): On manager change, existing LeaveRequest rows keep their assignedApproverId; HR can reassign them manually.
       }
 
-      if (existing.user && workEmail !== existing.workEmail) {
+      if (existing.user && loginEmailChanged) {
         await tx.user.update({
           where: { id: existing.user.id },
           data: {
             email: workEmail,
             emailNormalized: workEmail,
+            passwordResetTokenHash: null,
+            passwordResetExpiresAt: null,
           },
         });
+        await revokeAllUserSessions(existing.user.id, undefined, tx);
       }
 
       if (roleRequested && existing.user && input.userRole) {
         await tx.user.update({
           where: { id: existing.user.id },
-          data: { role: input.userRole },
+          data: {
+            role: input.userRole,
+            passwordResetTokenHash: null,
+            passwordResetExpiresAt: null,
+          },
         });
         await writeAuditLog(
           {
@@ -981,10 +1038,15 @@ export async function confirmEmployee(
 
   const input = confirmEmployeeSchema.parse(rawInput);
 
-  return client.$transaction(async (tx) => {
+  return serializableTransaction(client, async (tx) => {
     const existing = await tx.employee.findUnique({
       where: { id: input.employeeId },
-      select: { id: true, status: true, employmentType: true },
+      select: {
+        id: true,
+        status: true,
+        employmentType: true,
+        currentJoiningDate: true,
+      },
     });
 
     if (!existing) {
@@ -996,6 +1058,11 @@ export async function confirmEmployee(
     if (existing.employmentType === EmploymentType.PERMANENT) {
       throw new ConflictError("Employee is already permanent.");
     }
+
+    validateConfirmationDate(
+      existing.currentJoiningDate,
+      input.confirmationDate,
+    );
 
     const updated = await tx.employee.update({
       where: { id: existing.id },
@@ -1048,17 +1115,38 @@ export async function deactivateEmployee(
 
   const input = deactivateEmployeeSchema.parse(rawInput);
 
-  return client.$transaction(async (tx) => {
+  return serializableTransaction(client, async (tx) => {
     const existing = await tx.employee.findUnique({
       where: { id: input.employeeId },
-      select: { id: true, status: true, userId: true },
+      select: {
+        id: true,
+        status: true,
+        userId: true,
+        currentJoiningDate: true,
+        confirmationDate: true,
+        user: { select: { role: true } },
+      },
     });
 
     if (!existing) {
       throw new NotFoundError("Employee not found.");
     }
+    if (existing.user && !canManageTargetRole(actor.role, existing.user.role)) {
+      throw new ForbiddenError(
+        "You do not have permission to deactivate this login.",
+      );
+    }
     if (existing.status === EmployeeStatus.INACTIVE) {
       throw new ConflictError("Employee is already inactive.");
+    }
+
+    if (
+      input.exitDate < existing.currentJoiningDate ||
+      (existing.confirmationDate && input.exitDate < existing.confirmationDate)
+    ) {
+      throw new ValidationError(
+        "Exit date cannot precede the joining or confirmation date.",
+      );
     }
 
     const [headedCount, activeSubordinatesCount] = await Promise.all([
@@ -1115,12 +1203,7 @@ export async function deactivateEmployee(
         },
       });
 
-      await revokeAllUserSessions(
-        existing.userId,
-        undefined,
-        tx as unknown as typeof prisma,
-        now,
-      );
+      await revokeAllUserSessions(existing.userId, undefined, tx, now);
     }
 
     await writeAuditLog(
@@ -1156,13 +1239,14 @@ export async function reactivateEmployee(
   }
 
   const input = reactivateEmployeeSchema.parse(rawInput);
+  validateConfirmationDate(input.joiningDate, input.confirmationDate);
   const sender = options.sender ?? emailSender;
   const appOrigin = options.appOrigin ?? "http://localhost:3000";
 
   let rawSetupToken: string | null = null;
   let targetEmail = "";
 
-  const updated = await client.$transaction(async (tx) => {
+  const updated = await serializableTransaction(client, async (tx) => {
     const existing = await tx.employee.findUnique({
       where: { id: input.employeeId },
       select: {
@@ -1170,11 +1254,17 @@ export async function reactivateEmployee(
         status: true,
         workEmail: true,
         userId: true,
+        user: { select: { role: true } },
       },
     });
 
     if (!existing) {
       throw new NotFoundError("Employee not found.");
+    }
+    if (existing.user && !canManageTargetRole(actor.role, existing.user.role)) {
+      throw new ForbiddenError(
+        "You do not have permission to reactivate this login.",
+      );
     }
     if (existing.status !== EmployeeStatus.INACTIVE) {
       throw new ConflictError("Only inactive employees can be reactivated.");
@@ -1182,30 +1272,20 @@ export async function reactivateEmployee(
 
     targetEmail = existing.workEmail;
 
-    const [dept, desig, shift] = await Promise.all([
-      tx.department.findUnique({
-        where: { id: input.departmentId },
-        select: { id: true, name: true, isActive: true },
-      }),
-      tx.designation.findUnique({
-        where: { id: input.designationId },
-        select: { id: true, title: true, isActive: true },
-      }),
-      tx.shift.findUnique({
-        where: { id: input.defaultShiftId },
-        select: { id: true, isActive: true },
-      }),
-    ]);
+    const overlappingTenure = await tx.employmentHistory.findFirst({
+      where: {
+        employeeId: existing.id,
+        OR: [{ exitDate: null }, { exitDate: { gte: input.joiningDate } }],
+      },
+      select: { id: true },
+    });
+    if (overlappingTenure) {
+      throw new ValidationError(
+        "Rehire date must be after the previous employment tenure.",
+      );
+    }
 
-    if (!dept || !dept.isActive) {
-      throw new ValidationError("Selected department is invalid or archived.");
-    }
-    if (!desig || !desig.isActive) {
-      throw new ValidationError("Selected designation is invalid or archived.");
-    }
-    if (!shift || !shift.isActive) {
-      throw new ValidationError("Selected shift is invalid or inactive.");
-    }
+    const { dept, desig, shift } = await validateAssignments(tx, input);
 
     const resolvedManagerId = input.managerId
       ? await validateAndPromoteManager(actor, input.managerId, existing.id, tx)
@@ -1254,11 +1334,7 @@ export async function reactivateEmployee(
         },
       });
 
-      await revokeAllUserSessions(
-        existing.userId,
-        undefined,
-        tx as unknown as typeof prisma,
-      );
+      await revokeAllUserSessions(existing.userId, undefined, tx);
     }
 
     await writeAuditLog(
@@ -1282,11 +1358,7 @@ export async function reactivateEmployee(
   });
 
   if (rawSetupToken && targetEmail) {
-    const resetUrl = `${appOrigin}/reset-password?token=${encodeURIComponent(rawSetupToken)}`;
-    await sender.sendPasswordResetEmail({
-      to: targetEmail,
-      resetUrl,
-    });
+    await trySendPasswordLink(sender, targetEmail, rawSetupToken, appOrigin);
   }
 
   return updated;
@@ -1334,32 +1406,41 @@ export async function resendEmployeeSetupLink(
   const tokenHash = hashToken(rawToken);
   const expiresAt = new Date(Date.now() + SETUP_TOKEN_TTL_MS);
 
-  await client.user.update({
-    where: { id: employee.user.id },
-    data: {
-      passwordResetTokenHash: tokenHash,
-      passwordResetExpiresAt: expiresAt,
-    },
-  });
+  const user = employee.user;
+  await client.$transaction(async (tx) => {
+    const issued = await tx.user.updateMany({
+      where: {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+        isActive: true,
+        employee: { id: employeeId, status: EmployeeStatus.ACTIVE },
+      },
+      data: {
+        passwordResetTokenHash: tokenHash,
+        passwordResetExpiresAt: expiresAt,
+      },
+    });
+    if (issued.count === 0) {
+      throw new ConflictError(
+        "The employee login changed. Please reload and try again.",
+      );
+    }
 
-  await writeAuditLog(
-    {
-      actorId: actor.id,
-      action: "AUTH_PASSWORD_RESET_REQUESTED",
-      entityType: "User",
-      entityId: employee.user.id,
-    },
-    client,
-  );
+    await writeAuditLog(
+      {
+        actorId: actor.id,
+        action: "AUTH_PASSWORD_RESET_REQUESTED",
+        entityType: "User",
+        entityId: user.id,
+      },
+      tx,
+    );
+  });
 
   const sender = options.sender ?? emailSender;
   const appOrigin = options.appOrigin ?? "http://localhost:3000";
-  const resetUrl = `${appOrigin}/reset-password?token=${encodeURIComponent(rawToken)}`;
-
-  await sender.sendPasswordResetEmail({
-    to: employee.user.email,
-    resetUrl,
-  });
+  await sendPasswordLink(sender, user.email, rawToken, appOrigin);
 }
 
 export async function listActiveShifts(client = prisma) {

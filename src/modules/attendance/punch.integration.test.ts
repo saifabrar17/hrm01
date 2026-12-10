@@ -177,6 +177,43 @@ describe("attendance check-in & check-out integration (Neon test branch)", () =>
     });
   });
 
+  it("preserves an HR override when the employee tries to check in or out", async () => {
+    const { actor, employee, user } = await makeEmployee({
+      label: "override",
+      shiftId: regShiftId,
+      tenures: [{ joiningDate: "2026-01-01" }],
+    });
+    const row = await db.attendanceRecord.create({
+      data: {
+        employeeId: employee.id,
+        attendanceDate: parseDateOnlyToUtcMidnight("2026-12-08"),
+        shiftId: regShiftId,
+        status: AttendanceStatus.ABSENT,
+        isOverridden: true,
+        overriddenById: user.id,
+        overrideReason: "Fixture for a manual attendance correction",
+      },
+    });
+    const now = () => new Date("2026-12-08T04:00:00.000Z");
+
+    await expect(checkIn(actor, db, { now })).rejects.toThrow(
+      "HR has already adjusted",
+    );
+    const corrected = await db.attendanceRecord.update({
+      where: { id: row.id },
+      data: {
+        checkInAt: new Date("2026-12-08T03:00:00.000Z"),
+        status: AttendanceStatus.PRESENT,
+      },
+    });
+    await expect(checkOut(actor, db, { now })).rejects.toThrow(
+      "HR has already adjusted",
+    );
+    await expect(
+      db.attendanceRecord.findUnique({ where: { id: row.id } }),
+    ).resolves.toEqual(corrected);
+  });
+
   it(
     "rejects sequential double check-in and writes zero AuditLog rows",
     {

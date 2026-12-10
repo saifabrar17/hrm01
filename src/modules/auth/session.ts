@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
-import { EmployeeStatus } from "@prisma/client";
+import { EmployeeStatus, type Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import type { AuthUser } from "@/modules/auth/scope";
 
@@ -35,7 +35,7 @@ export function hashToken(rawToken: string): string {
 export async function createSessionRecord(
   userId: string,
   meta: SessionMeta = {},
-  client = prisma,
+  client: Pick<Prisma.TransactionClient, "session"> = prisma,
   now = new Date(),
 ): Promise<{ sessionId: string; rawToken: string; expiresAt: Date }> {
   const rawToken = generateSessionToken();
@@ -232,7 +232,7 @@ export async function revokeSession(
 export async function revokeAllUserSessions(
   userId: string,
   exceptSessionId?: string,
-  client = prisma,
+  client: Pick<Prisma.TransactionClient, "session"> = prisma,
   now = new Date(),
 ): Promise<number> {
   const result = await client.session.updateMany({

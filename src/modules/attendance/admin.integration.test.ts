@@ -285,10 +285,12 @@ describe("attendance finalize, override, holidays, scope & summary integration (
   });
 
   afterAll(async () => {
-    await db.department.updateMany({
-      where: { id: deptHeadedId },
-      data: { headEmployeeId: null },
-    });
+    if (deptHeadedId) {
+      await db.department.updateMany({
+        where: { id: deptHeadedId },
+        data: { headEmployeeId: null },
+      });
+    }
     if (createdHolidayIds.length > 0) {
       await db.publicHoliday.deleteMany({
         where: { id: { in: createdHolidayIds } },

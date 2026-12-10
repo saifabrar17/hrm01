@@ -1,7 +1,12 @@
-import { EmployeeStatus } from "@prisma/client";
+import { EmployeeStatus, type Prisma } from "@prisma/client";
 import { truncateEmailForAudit, writeAuditLog } from "@/lib/audit";
-import { emailSender, type EmailSender } from "@/lib/email";
+import {
+  emailSender,
+  trySendPasswordLink,
+  type EmailSender,
+} from "@/lib/email";
 import { prisma } from "@/lib/prisma";
+import { allowAuthAttempt } from "@/modules/auth/rate-limit";
 import {
   DUMMY_BCRYPT_HASH,
   hashPassword,
@@ -9,14 +14,26 @@ import {
 } from "@/modules/auth/password";
 import { sanitizeRedirectPath } from "@/modules/auth/schemas";
 import {
+  createSessionRecord,
   generateSessionToken,
   hashToken,
   revokeAllUserSessions,
   revokeSession,
+  type SessionMeta,
 } from "@/modules/auth/session";
 
 const GENERIC_LOGIN_ERROR = "Invalid email or password";
+const INVALID_RESET_LINK = "Invalid or expired reset link.";
+const RESET_CONFIRMATION = {
+  ok: true,
+  message:
+    "If an account exists for that email, a password reset link has been sent.",
+} as const;
 const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const activeAccount: Prisma.UserWhereInput = {
+  isActive: true,
+  OR: [{ employee: null }, { employee: { status: EmployeeStatus.ACTIVE } }],
+};
 
 export type AuthActionResult<T = undefined> =
   | (T extends undefined ? { ok: true } : { ok: true; data: T })
@@ -28,10 +45,22 @@ export async function authenticateUser(
     password: string;
     next?: string;
     ipAddress?: string | null;
+    session?: SessionMeta;
   },
   client = prisma,
-): Promise<AuthActionResult<{ userId: string; redirectTo: string }>> {
+): Promise<
+  AuthActionResult<{
+    userId: string;
+    redirectTo: string;
+    sessionToken?: string;
+  }>
+> {
   const emailNormalized = input.email.trim().toLowerCase();
+  if (
+    !(await allowAuthAttempt(client, "login", emailNormalized, input.ipAddress))
+  ) {
+    return { ok: false, error: GENERIC_LOGIN_ERROR };
+  }
 
   const user = await client.user.findUnique({
     where: { emailNormalized },
@@ -100,29 +129,46 @@ export async function authenticateUser(
     return { ok: false, error: GENERIC_LOGIN_ERROR };
   }
 
-  await client.user.update({
-    where: { id: user.id },
-    data: { lastLoginAt: new Date() },
+  return client.$transaction(async (tx) => {
+    const authenticated = await tx.user.updateMany({
+      where: {
+        id: user.id,
+        emailNormalized,
+        passwordHash: user.passwordHash,
+        ...activeAccount,
+      },
+      data: { lastLoginAt: new Date() },
+    });
+    if (authenticated.count === 0) {
+      return { ok: false, error: GENERIC_LOGIN_ERROR };
+    }
+    await tx.authRateLimit.deleteMany({
+      where: { key: hashToken(`login:email:${emailNormalized}`) },
+    });
+
+    await writeAuditLog(
+      {
+        actorId: user.id,
+        action: "AUTH_LOGIN_SUCCESS",
+        entityType: "User",
+        entityId: user.id,
+        ipAddress: input.ipAddress,
+      },
+      tx,
+    );
+
+    const session = input.session
+      ? await createSessionRecord(user.id, input.session, tx)
+      : null;
+    return {
+      ok: true,
+      data: {
+        userId: user.id,
+        redirectTo: sanitizeRedirectPath(input.next, "/dashboard"),
+        ...(session ? { sessionToken: session.rawToken } : {}),
+      },
+    };
   });
-
-  await writeAuditLog(
-    {
-      actorId: user.id,
-      action: "AUTH_LOGIN_SUCCESS",
-      entityType: "User",
-      entityId: user.id,
-      ipAddress: input.ipAddress,
-    },
-    client,
-  );
-
-  return {
-    ok: true,
-    data: {
-      userId: user.id,
-      redirectTo: sanitizeRedirectPath(input.next, "/dashboard"),
-    },
-  };
 }
 
 export async function logoutUserSession(
@@ -179,17 +225,20 @@ export async function changeUserPassword(
 
   const newHash = await hashPassword(input.newPassword);
 
-  await client.$transaction(async (tx) => {
-    await tx.user.update({
-      where: { id: user.id },
-      data: { passwordHash: newHash },
+  return client.$transaction(async (tx) => {
+    const updated = await tx.user.updateMany({
+      where: { id: user.id, passwordHash: user.passwordHash, ...activeAccount },
+      data: {
+        passwordHash: newHash,
+        passwordResetTokenHash: null,
+        passwordResetExpiresAt: null,
+      },
     });
+    if (updated.count === 0) {
+      return { ok: false, error: "Current password is incorrect." };
+    }
 
-    await revokeAllUserSessions(
-      user.id,
-      input.currentSessionId,
-      tx as unknown as typeof prisma,
-    );
+    await revokeAllUserSessions(user.id, input.currentSessionId, tx);
 
     await writeAuditLog(
       {
@@ -201,9 +250,8 @@ export async function changeUserPassword(
       },
       tx,
     );
+    return { ok: true };
   });
-
-  return { ok: true };
 }
 
 export async function requestPasswordReset(
@@ -217,6 +265,11 @@ export async function requestPasswordReset(
   now = new Date(),
 ): Promise<{ ok: true; message: string }> {
   const emailNormalized = input.email.trim().toLowerCase();
+  if (
+    !(await allowAuthAttempt(client, "reset", emailNormalized, input.ipAddress))
+  ) {
+    return RESET_CONFIRMATION;
+  }
 
   const user = await client.user.findUnique({
     where: { emailNormalized },
@@ -237,37 +290,36 @@ export async function requestPasswordReset(
     const tokenHash = hashToken(rawToken);
     const expiresAt = new Date(now.getTime() + PASSWORD_RESET_TTL_MS);
 
-    await client.user.update({
-      where: { id: user.id },
-      data: {
-        passwordResetTokenHash: tokenHash,
-        passwordResetExpiresAt: expiresAt,
-      },
-    });
+    const issued = await client.$transaction(async (tx) => {
+      const updated = await tx.user.updateMany({
+        where: { id: user.id, emailNormalized, ...activeAccount },
+        data: {
+          passwordResetTokenHash: tokenHash,
+          passwordResetExpiresAt: expiresAt,
+        },
+      });
+      if (updated.count === 0) {
+        return false;
+      }
 
-    const resetUrl = `${input.appOrigin}/reset-password?token=${encodeURIComponent(rawToken)}`;
-    await sender.sendPasswordResetEmail({
-      to: user.email,
-      resetUrl,
+      await writeAuditLog(
+        {
+          actorId: user.id,
+          action: "AUTH_PASSWORD_RESET_REQUESTED",
+          entityType: "User",
+          entityId: user.id,
+          ipAddress: input.ipAddress,
+        },
+        tx,
+      );
+      return true;
     });
-
-    await writeAuditLog(
-      {
-        actorId: user.id,
-        action: "AUTH_PASSWORD_RESET_REQUESTED",
-        entityType: "User",
-        entityId: user.id,
-        ipAddress: input.ipAddress,
-      },
-      client,
-    );
+    if (issued) {
+      await trySendPasswordLink(sender, user.email, rawToken, input.appOrigin);
+    }
   }
 
-  return {
-    ok: true,
-    message:
-      "If an account exists for that email, a password reset link has been sent.",
-  };
+  return RESET_CONFIRMATION;
 }
 
 export async function resetPasswordWithToken(
@@ -277,46 +329,45 @@ export async function resetPasswordWithToken(
     ipAddress?: string | null;
   },
   client = prisma,
-  now = new Date(),
+  now?: Date,
 ): Promise<AuthActionResult> {
   const tokenHash = hashToken(input.token);
 
-  const user = await client.user.findUnique({
-    where: { passwordResetTokenHash: tokenHash },
-    select: {
-      id: true,
-      isActive: true,
-      passwordResetExpiresAt: true,
+  const user = await client.user.findFirst({
+    where: {
+      passwordResetTokenHash: tokenHash,
+      passwordResetExpiresAt: { gt: now ?? new Date() },
+      ...activeAccount,
     },
+    select: { id: true },
   });
 
-  if (
-    !user ||
-    !user.isActive ||
-    !user.passwordResetExpiresAt ||
-    user.passwordResetExpiresAt.getTime() <= now.getTime()
-  ) {
-    return { ok: false, error: "Invalid or expired reset link." };
+  if (!user) {
+    return { ok: false, error: INVALID_RESET_LINK };
   }
 
   const newHash = await hashPassword(input.newPassword);
 
-  await client.$transaction(async (tx) => {
-    await tx.user.update({
-      where: { id: user.id },
+  return client.$transaction(async (tx) => {
+    const consumedAt = now ?? new Date();
+    const consumed = await tx.user.updateMany({
+      where: {
+        id: user.id,
+        passwordResetTokenHash: tokenHash,
+        passwordResetExpiresAt: { gt: consumedAt },
+        ...activeAccount,
+      },
       data: {
         passwordHash: newHash,
         passwordResetTokenHash: null,
         passwordResetExpiresAt: null,
       },
     });
+    if (consumed.count === 0) {
+      return { ok: false, error: INVALID_RESET_LINK };
+    }
 
-    await revokeAllUserSessions(
-      user.id,
-      undefined,
-      tx as unknown as typeof prisma,
-      now,
-    );
+    await revokeAllUserSessions(user.id, undefined, tx, consumedAt);
 
     await writeAuditLog(
       {
@@ -328,7 +379,6 @@ export async function resetPasswordWithToken(
       },
       tx,
     );
+    return { ok: true };
   });
-
-  return { ok: true };
 }

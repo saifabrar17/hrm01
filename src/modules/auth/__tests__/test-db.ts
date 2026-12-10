@@ -6,6 +6,11 @@ import dotenv from "dotenv";
 
 let cachedTestPrisma: PrismaClient | null = null;
 
+function databaseIdentity(connectionString: string): string {
+  const url = new URL(connectionString);
+  return `${url.hostname.replace(/-pooler(?=\.)/, "")}:${url.port || "5432"}${url.pathname}`;
+}
+
 /**
  * Loads DATABASE_URL_TEST from .env.test and refuses to run if missing
  * or identical to DATABASE_URL (to protect the development database).
@@ -16,34 +21,48 @@ export function getTestPrisma(): PrismaClient {
   }
 
   const testEnvPath = path.resolve(process.cwd(), ".env.test");
-  if (fs.existsSync(testEnvPath)) {
-    const parsedTest = dotenv.parse(fs.readFileSync(testEnvPath));
-    if (parsedTest.DATABASE_URL_TEST) {
-      process.env.DATABASE_URL_TEST = parsedTest.DATABASE_URL_TEST;
-    }
-  }
+  const testEnv = fs.existsSync(testEnvPath)
+    ? dotenv.parse(fs.readFileSync(testEnvPath))
+    : {};
 
   const devEnvPath = path.resolve(process.cwd(), ".env");
-  let devDatabaseUrl = process.env.DATABASE_URL?.trim();
-  if (!devDatabaseUrl && fs.existsSync(devEnvPath)) {
-    const parsedDev = dotenv.parse(fs.readFileSync(devEnvPath));
-    devDatabaseUrl = parsedDev.DATABASE_URL?.trim();
-  }
+  const devEnv = fs.existsSync(devEnvPath)
+    ? dotenv.parse(fs.readFileSync(devEnvPath))
+    : {};
 
-  const testDatabaseUrl = process.env.DATABASE_URL_TEST?.trim();
+  const testDatabaseUrl = (
+    process.env.DATABASE_URL_TEST || testEnv.DATABASE_URL_TEST
+  )?.trim();
   if (!testDatabaseUrl) {
     throw new Error(
       "Integration tests require DATABASE_URL_TEST in .env.test (pointing to a separate Neon test branch).",
     );
   }
 
-  if (devDatabaseUrl && testDatabaseUrl === devDatabaseUrl) {
+  const appUrls = [
+    process.env.DATABASE_URL,
+    process.env.DIRECT_URL,
+    devEnv.DATABASE_URL,
+    devEnv.DIRECT_URL,
+  ];
+  if (
+    appUrls.some(
+      (url) =>
+        url?.trim() &&
+        databaseIdentity(url) === databaseIdentity(testDatabaseUrl),
+    )
+  ) {
     throw new Error(
-      "Refusing to run integration tests: DATABASE_URL_TEST must not equal DATABASE_URL.",
+      "Refusing to run integration tests against the application database.",
     );
   }
 
-  const adapter = new PrismaPg({ connectionString: testDatabaseUrl });
+  const schema =
+    new URL(testDatabaseUrl).searchParams.get("schema") ?? undefined;
+  const adapter = new PrismaPg(
+    { connectionString: testDatabaseUrl },
+    { schema },
+  );
   cachedTestPrisma = new PrismaClient({ adapter });
   return cachedTestPrisma;
 }

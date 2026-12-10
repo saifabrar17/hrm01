@@ -101,6 +101,14 @@ model User {
   @@index([role, isActive])
 }
 
+model AuthRateLimit {
+  key       String   @id
+  attempts  Int
+  expiresAt DateTime @db.Timestamptz
+
+  @@index([expiresAt])
+}
+
 model Session {
   id        String    @id @default(cuid())
   userId    String

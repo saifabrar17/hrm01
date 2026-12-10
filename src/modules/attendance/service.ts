@@ -12,6 +12,7 @@ import {
   ValidationError,
 } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
+import { serializableTransaction } from "@/lib/transaction";
 import { hasPermission } from "@/modules/auth/permissions";
 import {
   getAccessScope,
@@ -297,6 +298,11 @@ export async function checkIn(
   });
 
   if (existing) {
+    if (existing.isOverridden) {
+      throw new ConflictError(
+        "HR has already adjusted this attendance record.",
+      );
+    }
     if (existing.checkInAt !== null) {
       throw new ConflictError(
         "You have already checked in for this shift date.",
@@ -304,7 +310,7 @@ export async function checkIn(
     }
 
     const updated = await db.attendanceRecord.updateMany({
-      where: { id: existing.id, checkInAt: null },
+      where: { id: existing.id, checkInAt: null, isOverridden: false },
       data: {
         shiftId: shift.id,
         checkInAt: nowUtc,
@@ -401,6 +407,9 @@ export async function checkOut(
   if (!openRecord || !openRecord.checkInAt) {
     throw new ValidationError("You must check in before checking out.");
   }
+  if (openRecord.isOverridden) {
+    throw new ConflictError("HR has already adjusted this attendance record.");
+  }
 
   if (
     nowUtc.getTime() - openRecord.checkInAt.getTime() <
@@ -425,7 +434,9 @@ export async function checkOut(
   const updated = await db.attendanceRecord.updateMany({
     where: {
       id: openRecord.id,
+      checkInAt: openRecord.checkInAt,
       checkOutAt: null,
+      isOverridden: false,
     },
     data: {
       checkOutAt: nowUtc,
@@ -700,24 +711,15 @@ export async function overrideAttendance(
     );
   }
 
-  const shift = employee.defaultShift;
   const isOffDayOrHoliday =
     input.status === AttendanceStatus.WEEKEND ||
     input.status === AttendanceStatus.HOLIDAY ||
     input.status === AttendanceStatus.ON_LEAVE;
 
-  const lateMinutes = checkInAt
-    ? calculateLateStatusAndMinutes(
-        checkInAt,
-        getShiftWindowUtc(input.attendanceDate, shift),
-        isOffDayOrHoliday,
-      ).lateMinutes
-    : 0;
-
   const workedMinutes =
     checkInAt && checkOutAt ? calculateWorkedMinutes(checkInAt, checkOutAt) : 0;
 
-  return db.$transaction(async (tx) => {
+  return serializableTransaction(db, async (tx) => {
     const existing = await tx.attendanceRecord.findUnique({
       where: {
         employeeId_attendanceDate: {
@@ -725,7 +727,16 @@ export async function overrideAttendance(
           attendanceDate,
         },
       },
+      include: { shift: true },
     });
+    const shift = existing?.shift ?? employee.defaultShift;
+    const lateMinutes = checkInAt
+      ? calculateLateStatusAndMinutes(
+          checkInAt,
+          getShiftWindowUtc(input.attendanceDate, shift),
+          isOffDayOrHoliday,
+        ).lateMinutes
+      : 0;
 
     const beforeJson: Prisma.InputJsonValue = existing
       ? {
@@ -851,15 +862,20 @@ async function recomputeSystemRowsForDate(
       const ids = idsByNextStatus.get(nextStatus) ?? [];
       ids.push(row.id);
       idsByNextStatus.set(nextStatus, ids);
-      recomputedCount += 1;
     }
   }
 
   for (const [status, ids] of idsByNextStatus.entries()) {
-    await tx.attendanceRecord.updateMany({
-      where: { id: { in: ids } },
+    const updated = await tx.attendanceRecord.updateMany({
+      where: {
+        id: { in: ids },
+        isOverridden: false,
+        checkInAt: null,
+        status: { not: AttendanceStatus.ON_LEAVE },
+      },
       data: { status },
     });
+    recomputedCount += updated.count;
   }
 
   return recomputedCount;

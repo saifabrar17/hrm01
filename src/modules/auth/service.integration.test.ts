@@ -12,7 +12,11 @@ import {
   requestPasswordReset,
   resetPasswordWithToken,
 } from "@/modules/auth/service";
-import { createSessionRecord, validateSession } from "@/modules/auth/session";
+import {
+  createSessionRecord,
+  hashToken,
+  validateSession,
+} from "@/modules/auth/session";
 
 const prisma = getTestPrisma();
 const runId = randomUUID().slice(0, 8);
@@ -20,6 +24,12 @@ const runId = randomUUID().slice(0, 8);
 describe("auth service integration (Neon test branch)", () => {
   let userId: string;
   const email = `svc.${runId}@test.local`;
+  const missingEmail = `missing.${runId}@test.local`;
+  const missingLoginAudit = {
+    entityId: "unknown",
+    action: "AUTH_LOGIN_FAILED",
+    afterJson: { path: ["emailTruncated"], equals: missingEmail },
+  };
 
   beforeAll(async () => {
     const passwordHash = await passwordMod.hashPassword("initial-password-123");
@@ -39,11 +49,24 @@ describe("auth service integration (Neon test branch)", () => {
     if (userId) {
       await prisma.auditLog.deleteMany({
         where: {
-          OR: [{ actorId: userId }, { entityId: "unknown" }],
+          OR: [{ actorId: userId }, missingLoginAudit],
         },
       });
       await prisma.user.delete({ where: { id: userId } });
     }
+    await prisma.authRateLimit.deleteMany({
+      where: {
+        key: {
+          in: [
+            `login:email:${email}`,
+            `login:email:${missingEmail}`,
+            `reset:email:${email}`,
+            `reset:email:nonexistent.${runId}@test.local`,
+            "reset:ip:192.0.2.5",
+          ].map(hashToken),
+        },
+      },
+    });
     await prisma.$disconnect();
   });
 
@@ -60,7 +83,7 @@ describe("auth service integration (Neon test branch)", () => {
     const verifySpy = vi.spyOn(passwordMod, "verifyPassword");
     const unknownPassword = "super-secret-attempt";
     const missing = await authenticateUser(
-      { email: `missing.${runId}@test.local`, password: unknownPassword },
+      { email: missingEmail, password: unknownPassword },
       prisma,
     );
     expect(missing).toEqual({ ok: false, error: "Invalid email or password" });
@@ -71,7 +94,7 @@ describe("auth service integration (Neon test branch)", () => {
     verifySpy.mockRestore();
 
     const failedLog = await prisma.auditLog.findFirst({
-      where: { entityId: "unknown", action: "AUTH_LOGIN_FAILED" },
+      where: missingLoginAudit,
       orderBy: { createdAt: "desc" },
     });
     expect(failedLog).not.toBeNull();
@@ -125,12 +148,19 @@ describe("auth service integration (Neon test branch)", () => {
 
     // Valid within 10 minutes -> resets password and revokes all sessions
     const validTime = new Date(baseTime.getTime() + 10 * 60 * 1000);
-    const resetResult = await resetPasswordWithToken(
-      { token, newPassword: "new-password-456" },
-      prisma,
-      validTime,
+    const results = await Promise.all(
+      [1, 2].map(() =>
+        resetPasswordWithToken(
+          { token, newPassword: "new-password-456" },
+          prisma,
+          validTime,
+        ),
+      ),
     );
-    expect(resetResult).toEqual({ ok: true });
+    expect(results.filter((result) => result.ok)).toHaveLength(1);
+    expect(results.filter((result) => !result.ok)).toEqual([
+      { ok: false, error: "Invalid or expired reset link." },
+    ]);
     await expect(
       validateSession(activeSession.rawToken, prisma),
     ).resolves.toBeNull();
@@ -159,6 +189,9 @@ describe("auth service integration (Neon test branch)", () => {
       },
     });
     expect(resetLogs.length).toBeGreaterThanOrEqual(2);
+    expect(
+      resetLogs.filter((log) => log.action === "AUTH_PASSWORD_RESET_COMPLETED"),
+    ).toHaveLength(1);
     for (const log of resetLogs) {
       expect(JSON.stringify(log.afterJson ?? {})).not.toContain(token);
     }
@@ -186,7 +219,7 @@ describe("auth service integration (Neon test branch)", () => {
 
     const actions = await prisma.auditLog.findMany({
       where: {
-        OR: [{ actorId: userId }, { entityId: "unknown" }],
+        OR: [{ actorId: userId }, missingLoginAudit],
       },
       select: { action: true },
     });
@@ -197,5 +230,30 @@ describe("auth service integration (Neon test branch)", () => {
     expect(actionSet.has("AUTH_PASSWORD_CHANGED")).toBe(true);
     expect(actionSet.has("AUTH_PASSWORD_RESET_REQUESTED")).toBe(true);
     expect(actionSet.has("AUTH_PASSWORD_RESET_COMPLETED")).toBe(true);
+  });
+
+  it("throttles repeated requests regardless of whether the account exists", async () => {
+    await prisma.authRateLimit.deleteMany({
+      where: { key: hashToken(`reset:email:${email}`) },
+    });
+    const sender = { sendPasswordResetEmail: vi.fn(async () => {}) };
+    const issue = (target: string) =>
+      requestPasswordReset(
+        {
+          email: target,
+          appOrigin: "http://localhost:3000",
+          ipAddress: "192.0.2.5",
+        },
+        prisma,
+        sender,
+      );
+
+    const requests = await Promise.all(
+      Array.from({ length: 6 }, () => issue(email)),
+    );
+    expect(sender.sendPasswordResetEmail).toHaveBeenCalledTimes(5);
+    expect(requests).toEqual(
+      Array(6).fill(await issue(`nonexistent.${runId}@test.local`)),
+    );
   });
 });

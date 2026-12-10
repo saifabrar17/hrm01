@@ -7,6 +7,7 @@ import {
   ValidationError,
 } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
+import { serializableTransaction } from "@/lib/transaction";
 import { canManageTargetRole } from "@/modules/auth/permissions";
 import type { AuthUser } from "@/modules/auth/scope";
 import type {
@@ -151,7 +152,7 @@ export async function createDepartment(
   const headId = input.headEmployeeId?.trim() || null;
 
   try {
-    return await client.$transaction(async (tx) => {
+    return await serializableTransaction(client, async (tx) => {
       const resolvedHeadId = headId
         ? await resolveAndPromoteDepartmentHead(actor, headId, tx)
         : null;
@@ -198,19 +199,19 @@ export async function updateDepartment(
   input: UpdateDepartmentInput,
   client = prisma,
 ) {
-  const existing = await client.department.findUnique({
-    where: { id: input.id },
-  });
-  if (!existing) {
-    throw new NotFoundError("Department not found.");
-  }
-
   const nameNormalized = input.name.trim().toLowerCase();
   const code = input.code.trim().toUpperCase();
   const headId = input.headEmployeeId?.trim() || null;
 
   try {
-    return await client.$transaction(async (tx) => {
+    return await serializableTransaction(client, async (tx) => {
+      const existing = await tx.department.findUnique({
+        where: { id: input.id },
+      });
+      if (!existing) {
+        throw new NotFoundError("Department not found.");
+      }
+
       const resolvedHeadId = headId
         ? await resolveAndPromoteDepartmentHead(actor, headId, tx)
         : null;
@@ -262,28 +263,28 @@ export async function setDepartmentArchiveStatus(
   input: { id: string; isActive: boolean },
   client = prisma,
 ) {
-  const existing = await client.department.findUnique({
-    where: { id: input.id },
-  });
-  if (!existing) {
-    throw new NotFoundError("Department not found.");
-  }
-
-  if (!input.isActive) {
-    const activeCount = await client.employee.count({
-      where: {
-        departmentId: input.id,
-        status: EmployeeStatus.ACTIVE,
-      },
+  return serializableTransaction(client, async (tx) => {
+    const existing = await tx.department.findUnique({
+      where: { id: input.id },
     });
-    if (activeCount > 0) {
-      throw new ConflictError(
-        `Cannot archive department while ${activeCount} active employee(s) remain assigned.`,
-      );
+    if (!existing) {
+      throw new NotFoundError("Department not found.");
     }
-  }
 
-  return client.$transaction(async (tx) => {
+    if (!input.isActive) {
+      const activeCount = await tx.employee.count({
+        where: {
+          departmentId: input.id,
+          status: EmployeeStatus.ACTIVE,
+        },
+      });
+      if (activeCount > 0) {
+        throw new ConflictError(
+          `Cannot archive department while ${activeCount} active employee(s) remain assigned.`,
+        );
+      }
+    }
+
     const updated = await tx.department.update({
       where: { id: input.id },
       data: { isActive: input.isActive },
@@ -429,28 +430,28 @@ export async function setDesignationArchiveStatus(
   input: { id: string; isActive: boolean },
   client = prisma,
 ) {
-  const existing = await client.designation.findUnique({
-    where: { id: input.id },
-  });
-  if (!existing) {
-    throw new NotFoundError("Designation not found.");
-  }
-
-  if (!input.isActive) {
-    const activeCount = await client.employee.count({
-      where: {
-        designationId: input.id,
-        status: EmployeeStatus.ACTIVE,
-      },
+  return serializableTransaction(client, async (tx) => {
+    const existing = await tx.designation.findUnique({
+      where: { id: input.id },
     });
-    if (activeCount > 0) {
-      throw new ConflictError(
-        `Cannot archive designation while ${activeCount} active employee(s) remain assigned.`,
-      );
+    if (!existing) {
+      throw new NotFoundError("Designation not found.");
     }
-  }
 
-  return client.$transaction(async (tx) => {
+    if (!input.isActive) {
+      const activeCount = await tx.employee.count({
+        where: {
+          designationId: input.id,
+          status: EmployeeStatus.ACTIVE,
+        },
+      });
+      if (activeCount > 0) {
+        throw new ConflictError(
+          `Cannot archive designation while ${activeCount} active employee(s) remain assigned.`,
+        );
+      }
+    }
+
     const updated = await tx.designation.update({
       where: { id: input.id },
       data: { isActive: input.isActive },
