@@ -3,7 +3,9 @@ import {
   Building2,
   Briefcase,
   CalendarDays,
+  CalendarCheck,
   ClipboardList,
+  ClipboardCheck,
   Clock,
   LayoutDashboard,
   Users,
@@ -57,6 +59,25 @@ export default async function ProtectedLayout({
       visible: hasPermission(user.role, "holidays:manage"),
     },
     {
+      href: "/leave",
+      label: "My Leave",
+      icon: CalendarCheck,
+      visible: hasPermission(user.role, "leave:read"),
+      prefetch: false,
+    },
+    {
+      href: "/leave/approvals/hr",
+      label: "HR Leave Reviews",
+      icon: ClipboardCheck,
+      visible: hasPermission(user.role, "leave:approve_hr"),
+    },
+    {
+      href: "/leave/approvals",
+      label: "Manager Leave Reviews",
+      icon: ClipboardCheck,
+      visible: hasPermission(user.role, "leave:approve_manager"),
+    },
+    {
       href: "/employees",
       label: "Employees",
       icon: Users,
@@ -97,6 +118,7 @@ export default async function ProtectedLayout({
                 <Link
                   key={item.href}
                   href={item.href}
+                  prefetch={item.prefetch}
                   className="text-muted-foreground hover:bg-muted hover:text-foreground flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors"
                 >
                   <Icon className="h-4 w-4" />

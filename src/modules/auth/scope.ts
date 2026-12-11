@@ -144,6 +144,7 @@ export function stripSensitiveEmployeeFields<
 export interface LeaveApprovalTarget {
   employeeId: string;
   assignedApproverId: string | null;
+  hrReviewerId?: string | null;
 }
 
 /**
@@ -158,6 +159,9 @@ export function canApproveLeaveRequest(
   request: LeaveApprovalTarget,
 ): boolean {
   if (actor.employeeId && actor.employeeId === request.employeeId) {
+    return false;
+  }
+  if (stage === "manager" && actor.id === request.hrReviewerId) {
     return false;
   }
 

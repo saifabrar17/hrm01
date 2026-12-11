@@ -45,6 +45,13 @@ import {
   type UpdateEmployeeInput,
 } from "@/modules/employees/schemas";
 
+import { refreshLeaveEntitlements } from "@/modules/leave/entitlements";
+import {
+  clearIneligibleLeaveAssignments,
+  closeLeaveOnExit,
+  closePreviousLeaveOnRehire,
+} from "@/modules/leave/lifecycle";
+
 const SETUP_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const MAX_CODE_RETRY_ATTEMPTS = 4;
 
@@ -638,131 +645,141 @@ export async function createEmployee(
     let rawSetupToken: string | null = null;
 
     try {
-      const created = await serializableTransaction(client, async (tx) => {
-        const { dept, desig, shift } = await validateAssignments(tx, input);
+      const created = await serializableTransaction(
+        client,
+        async (tx) => {
+          const { dept, desig, shift } = await validateAssignments(tx, input);
 
-        const existingEmail = await tx.employee.findUnique({
-          where: { workEmail },
-          select: { id: true },
-        });
-        if (existingEmail) {
-          throw new ConflictError("This work email is already in use.");
-        }
-
-        if (input.createLogin) {
-          const existingUser = await tx.user.findUnique({
-            where: { emailNormalized: workEmail },
+          const existingEmail = await tx.employee.findUnique({
+            where: { workEmail },
             select: { id: true },
           });
-          if (existingUser) {
+          if (existingEmail) {
             throw new ConflictError("This work email is already in use.");
           }
-        }
 
-        const resolvedManagerId = input.managerId
-          ? await validateAndPromoteManager(actor, input.managerId, null, tx)
-          : null;
+          if (input.createLogin) {
+            const existingUser = await tx.user.findUnique({
+              where: { emailNormalized: workEmail },
+              select: { id: true },
+            });
+            if (existingUser) {
+              throw new ConflictError("This work email is already in use.");
+            }
+          }
 
-        const employeeCode =
-          attempt === 0 && options.codeOverrideForFirstAttempt
-            ? options.codeOverrideForFirstAttempt
-            : await generateNextEmployeeCode(tx, attempt);
+          const resolvedManagerId = input.managerId
+            ? await validateAndPromoteManager(actor, input.managerId, null, tx)
+            : null;
 
-        let createdUserId: string | null = null;
-        if (input.createLogin) {
-          const randomSecret = randomBytes(32).toString("hex");
-          const randomHash = await hashPassword(randomSecret);
-          rawSetupToken = generateSessionToken();
-          const tokenHash = hashToken(rawSetupToken);
-          const expiresAt = new Date(Date.now() + SETUP_TOKEN_TTL_MS);
+          const employeeCode =
+            attempt === 0 && options.codeOverrideForFirstAttempt
+              ? options.codeOverrideForFirstAttempt
+              : await generateNextEmployeeCode(tx, attempt);
 
-          const user = await tx.user.create({
+          let createdUserId: string | null = null;
+          if (input.createLogin) {
+            const randomSecret = randomBytes(32).toString("hex");
+            const randomHash = await hashPassword(randomSecret);
+            rawSetupToken = generateSessionToken();
+            const tokenHash = hashToken(rawSetupToken);
+            const expiresAt = new Date(Date.now() + SETUP_TOKEN_TTL_MS);
+
+            const user = await tx.user.create({
+              data: {
+                email: workEmail,
+                emailNormalized: workEmail,
+                passwordHash: randomHash,
+                role: input.userRole,
+                isActive: true,
+                passwordResetTokenHash: tokenHash,
+                passwordResetExpiresAt: expiresAt,
+              },
+            });
+            createdUserId = user.id;
+
+            await writeAuditLog(
+              {
+                actorId: actor.id,
+                action: "USER_CREATED",
+                entityType: "User",
+                entityId: user.id,
+                afterJson: { email: workEmail, role: input.userRole },
+              },
+              tx,
+            );
+          }
+
+          const employee = await tx.employee.create({
             data: {
-              email: workEmail,
-              emailNormalized: workEmail,
-              passwordHash: randomHash,
-              role: input.userRole,
-              isActive: true,
-              passwordResetTokenHash: tokenHash,
-              passwordResetExpiresAt: expiresAt,
+              userId: createdUserId,
+              employeeCode,
+              firstName: input.firstName,
+              lastName: input.lastName,
+              workEmail,
+              status: EmployeeStatus.ACTIVE,
+              employmentType: input.employmentType,
+              departmentId: dept.id,
+              designationId: desig.id,
+              managerId: resolvedManagerId,
+              defaultShiftId: shift.id,
+              currentJoiningDate: input.currentJoiningDate,
+              confirmationDate: input.confirmationDate ?? null,
+              nid: input.nid ?? null,
+              personalPhone: input.personalPhone ?? null,
+              personalEmail: input.personalEmail ?? null,
+              homeAddress: input.homeAddress ?? null,
+              emergencyContactName: input.emergencyContactName ?? null,
+              emergencyContactPhone: input.emergencyContactPhone ?? null,
+              baseSalary: input.baseSalary,
+              currency: input.currency,
             },
           });
-          createdUserId = user.id;
+
+          const tenure = await tx.employmentHistory.create({
+            data: {
+              employeeId: employee.id,
+              joiningDate: input.currentJoiningDate,
+              confirmationDate: input.confirmationDate ?? null,
+              employmentTypeAtStart: input.employmentType,
+              departmentSnapshot: dept.name,
+              designationSnapshot: desig.title,
+            },
+          });
 
           await writeAuditLog(
             {
               actorId: actor.id,
-              action: "USER_CREATED",
-              entityType: "User",
-              entityId: user.id,
-              afterJson: { email: workEmail, role: input.userRole },
+              action: "EMPLOYEE_CREATED",
+              entityType: "Employee",
+              entityId: employee.id,
+              afterJson: {
+                employeeCode: employee.employeeCode,
+                workEmail: employee.workEmail,
+                departmentId: employee.departmentId,
+                designationId: employee.designationId,
+                employmentType: employee.employmentType,
+              },
             },
             tx,
           );
-        }
 
-        const employee = await tx.employee.create({
-          data: {
-            userId: createdUserId,
-            employeeCode,
-            firstName: input.firstName,
-            lastName: input.lastName,
-            workEmail,
-            status: EmployeeStatus.ACTIVE,
-            employmentType: input.employmentType,
-            departmentId: dept.id,
-            designationId: desig.id,
-            managerId: resolvedManagerId,
-            defaultShiftId: shift.id,
-            currentJoiningDate: input.currentJoiningDate,
-            confirmationDate: input.confirmationDate ?? null,
-            nid: input.nid ?? null,
-            personalPhone: input.personalPhone ?? null,
-            personalEmail: input.personalEmail ?? null,
-            homeAddress: input.homeAddress ?? null,
-            emergencyContactName: input.emergencyContactName ?? null,
-            emergencyContactPhone: input.emergencyContactPhone ?? null,
-            baseSalary: input.baseSalary,
-            currency: input.currency,
-          },
-        });
+          await refreshLeaveEntitlements(
+            tx,
+            tenure,
+            employee.employmentType,
+            actor.id,
+            new Date(),
+          );
 
-        await tx.employmentHistory.create({
-          data: {
-            employeeId: employee.id,
-            joiningDate: input.currentJoiningDate,
-            confirmationDate: input.confirmationDate ?? null,
-            employmentTypeAtStart: input.employmentType,
-            departmentSnapshot: dept.name,
-            designationSnapshot: desig.title,
-          },
-        });
+          if (options.beforeCommitHookForTest) {
+            await options.beforeCommitHookForTest();
+          }
 
-        await writeAuditLog(
-          {
-            actorId: actor.id,
-            action: "EMPLOYEE_CREATED",
-            entityType: "Employee",
-            entityId: employee.id,
-            afterJson: {
-              employeeCode: employee.employeeCode,
-              workEmail: employee.workEmail,
-              departmentId: employee.departmentId,
-              designationId: employee.designationId,
-              employmentType: employee.employmentType,
-            },
-          },
-          tx,
-        );
-
-        // TODO(leave): On hire, initialize current-year LeaveBalance rows and PRO_RATA_GRANT LeaveLedgerEntry rows.
-
-        if (options.beforeCommitHookForTest) {
-          await options.beforeCommitHookForTest();
-        }
-
-        return employee;
-      });
+          return employee;
+        },
+        { timeout: 15_000 },
+      );
 
       if (rawSetupToken) {
         await trySendPasswordLink(sender, workEmail, rawSetupToken, appOrigin);
@@ -916,6 +933,12 @@ export async function updateEmployee(
             passwordResetExpiresAt: null,
           },
         });
+        if (
+          hasPermission(existing.user.role, "leave:approve_manager") &&
+          !hasPermission(input.userRole, "leave:approve_manager")
+        ) {
+          await clearIneligibleLeaveAssignments(tx, existing.id, actor.id);
+        }
         await writeAuditLog(
           {
             actorId: actor.id,
@@ -1038,70 +1061,79 @@ export async function confirmEmployee(
 
   const input = confirmEmployeeSchema.parse(rawInput);
 
-  return serializableTransaction(client, async (tx) => {
-    const existing = await tx.employee.findUnique({
-      where: { id: input.employeeId },
-      select: {
-        id: true,
-        status: true,
-        employmentType: true,
-        currentJoiningDate: true,
-      },
-    });
-
-    if (!existing) {
-      throw new NotFoundError("Employee not found.");
-    }
-    if (existing.status !== EmployeeStatus.ACTIVE) {
-      throw new ValidationError("Only active employees can be confirmed.");
-    }
-    if (existing.employmentType === EmploymentType.PERMANENT) {
-      throw new ConflictError("Employee is already permanent.");
-    }
-
-    validateConfirmationDate(
-      existing.currentJoiningDate,
-      input.confirmationDate,
-    );
-
-    const updated = await tx.employee.update({
-      where: { id: existing.id },
-      data: {
-        employmentType: EmploymentType.PERMANENT,
-        confirmationDate: input.confirmationDate,
-      },
-    });
-
-    const openHistory = await tx.employmentHistory.findFirst({
-      where: { employeeId: existing.id, exitDate: null },
-      orderBy: [{ joiningDate: "desc" }, { id: "desc" }],
-    });
-    if (openHistory) {
-      await tx.employmentHistory.update({
-        where: { id: openHistory.id },
-        data: { confirmationDate: input.confirmationDate },
-      });
-    }
-
-    await writeAuditLog(
-      {
-        actorId: actor.id,
-        action: "EMPLOYEE_CONFIRMED",
-        entityType: "Employee",
-        entityId: existing.id,
-        beforeJson: { employmentType: EmploymentType.PROBATION },
-        afterJson: {
-          employmentType: EmploymentType.PERMANENT,
-          confirmationDate: input.confirmationDate.toISOString().slice(0, 10),
+  return serializableTransaction(
+    client,
+    async (tx) => {
+      const existing = await tx.employee.findUnique({
+        where: { id: input.employeeId },
+        select: {
+          id: true,
+          status: true,
+          employmentType: true,
+          currentJoiningDate: true,
         },
-      },
-      tx,
-    );
+      });
 
-    // TODO(leave): On confirmation, mark employee eligible for lazy monthly Earned Leave accrual (+1.0/month).
+      if (!existing) {
+        throw new NotFoundError("Employee not found.");
+      }
+      if (existing.status !== EmployeeStatus.ACTIVE) {
+        throw new ValidationError("Only active employees can be confirmed.");
+      }
+      if (existing.employmentType === EmploymentType.PERMANENT) {
+        throw new ConflictError("Employee is already permanent.");
+      }
 
-    return updated;
-  });
+      validateConfirmationDate(
+        existing.currentJoiningDate,
+        input.confirmationDate,
+      );
+
+      const updated = await tx.employee.update({
+        where: { id: existing.id },
+        data: {
+          employmentType: EmploymentType.PERMANENT,
+          confirmationDate: input.confirmationDate,
+        },
+      });
+
+      const openHistory = await tx.employmentHistory.findFirst({
+        where: { employeeId: existing.id, exitDate: null },
+        orderBy: [{ joiningDate: "desc" }, { id: "desc" }],
+      });
+      if (openHistory) {
+        const tenure = await tx.employmentHistory.update({
+          where: { id: openHistory.id },
+          data: { confirmationDate: input.confirmationDate },
+        });
+        await refreshLeaveEntitlements(
+          tx,
+          tenure,
+          updated.employmentType,
+          actor.id,
+          new Date(),
+        );
+      }
+
+      await writeAuditLog(
+        {
+          actorId: actor.id,
+          action: "EMPLOYEE_CONFIRMED",
+          entityType: "Employee",
+          entityId: existing.id,
+          beforeJson: { employmentType: EmploymentType.PROBATION },
+          afterJson: {
+            employmentType: EmploymentType.PERMANENT,
+            confirmationDate: input.confirmationDate.toISOString().slice(0, 10),
+          },
+        },
+        tx,
+      );
+
+      return updated;
+    },
+    { timeout: 15_000 },
+  );
 }
 
 export async function deactivateEmployee(
@@ -1115,117 +1147,130 @@ export async function deactivateEmployee(
 
   const input = deactivateEmployeeSchema.parse(rawInput);
 
-  return serializableTransaction(client, async (tx) => {
-    const existing = await tx.employee.findUnique({
-      where: { id: input.employeeId },
-      select: {
-        id: true,
-        status: true,
-        userId: true,
-        currentJoiningDate: true,
-        confirmationDate: true,
-        user: { select: { role: true } },
-      },
-    });
-
-    if (!existing) {
-      throw new NotFoundError("Employee not found.");
-    }
-    if (existing.user && !canManageTargetRole(actor.role, existing.user.role)) {
-      throw new ForbiddenError(
-        "You do not have permission to deactivate this login.",
-      );
-    }
-    if (existing.status === EmployeeStatus.INACTIVE) {
-      throw new ConflictError("Employee is already inactive.");
-    }
-
-    if (
-      input.exitDate < existing.currentJoiningDate ||
-      (existing.confirmationDate && input.exitDate < existing.confirmationDate)
-    ) {
-      throw new ValidationError(
-        "Exit date cannot precede the joining or confirmation date.",
-      );
-    }
-
-    const [headedCount, activeSubordinatesCount] = await Promise.all([
-      tx.department.count({
-        where: { headEmployeeId: existing.id, isActive: true },
-      }),
-      tx.employee.count({
-        where: { managerId: existing.id, status: EmployeeStatus.ACTIVE },
-      }),
-    ]);
-
-    if (headedCount > 0) {
-      throw new ConflictError(
-        "Cannot deactivate an employee who is a department head. Reassign department head first.",
-      );
-    }
-
-    if (activeSubordinatesCount > 0) {
-      throw new ConflictError(
-        `Cannot deactivate an employee who has ${activeSubordinatesCount} active direct report(s). Reassign them first.`,
-      );
-    }
-
-    const now = new Date();
-    const updated = await tx.employee.update({
-      where: { id: existing.id },
-      data: {
-        status: EmployeeStatus.INACTIVE,
-        inactiveAt: now,
-      },
-    });
-
-    const openHistory = await tx.employmentHistory.findFirst({
-      where: { employeeId: existing.id, exitDate: null },
-      orderBy: [{ joiningDate: "desc" }, { id: "desc" }],
-    });
-    if (openHistory) {
-      await tx.employmentHistory.update({
-        where: { id: openHistory.id },
-        data: {
-          exitDate: input.exitDate,
-          exitReason: input.exitReason,
-        },
-      });
-    }
-
-    if (existing.userId) {
-      await tx.user.update({
-        where: { id: existing.userId },
-        data: {
-          isActive: false,
-          passwordResetTokenHash: null,
-          passwordResetExpiresAt: null,
+  return serializableTransaction(
+    client,
+    async (tx) => {
+      const existing = await tx.employee.findUnique({
+        where: { id: input.employeeId },
+        select: {
+          id: true,
+          status: true,
+          userId: true,
+          currentJoiningDate: true,
+          confirmationDate: true,
+          user: { select: { role: true } },
         },
       });
 
-      await revokeAllUserSessions(existing.userId, undefined, tx, now);
-    }
+      if (!existing) {
+        throw new NotFoundError("Employee not found.");
+      }
+      if (
+        existing.user &&
+        !canManageTargetRole(actor.role, existing.user.role)
+      ) {
+        throw new ForbiddenError(
+          "You do not have permission to deactivate this login.",
+        );
+      }
+      if (existing.status === EmployeeStatus.INACTIVE) {
+        throw new ConflictError("Employee is already inactive.");
+      }
 
-    await writeAuditLog(
-      {
-        actorId: actor.id,
-        action: "EMPLOYEE_DEACTIVATED",
-        entityType: "Employee",
-        entityId: existing.id,
-        beforeJson: { status: EmployeeStatus.ACTIVE },
-        afterJson: {
+      if (
+        input.exitDate < existing.currentJoiningDate ||
+        (existing.confirmationDate &&
+          input.exitDate < existing.confirmationDate)
+      ) {
+        throw new ValidationError(
+          "Exit date cannot precede the joining or confirmation date.",
+        );
+      }
+
+      const [headedCount, activeSubordinatesCount] = await Promise.all([
+        tx.department.count({
+          where: { headEmployeeId: existing.id, isActive: true },
+        }),
+        tx.employee.count({
+          where: { managerId: existing.id, status: EmployeeStatus.ACTIVE },
+        }),
+      ]);
+
+      if (headedCount > 0) {
+        throw new ConflictError(
+          "Cannot deactivate an employee who is a department head. Reassign department head first.",
+        );
+      }
+
+      if (activeSubordinatesCount > 0) {
+        throw new ConflictError(
+          `Cannot deactivate an employee who has ${activeSubordinatesCount} active direct report(s). Reassign them first.`,
+        );
+      }
+
+      const now = new Date();
+      const updated = await tx.employee.update({
+        where: { id: existing.id },
+        data: {
           status: EmployeeStatus.INACTIVE,
-          exitDate: input.exitDate.toISOString().slice(0, 10),
-          exitReason: input.exitReason,
+          inactiveAt: now,
         },
-      },
-      tx,
-    );
+      });
 
-    // TODO(leave): On deactivation, cancel employee's pending LeaveRequest rows (releasing pending balance) and flag pending LeaveRequest rows assigned to them (assignedApproverId) for HR reassignment.
+      const openHistory = await tx.employmentHistory.findFirst({
+        where: { employeeId: existing.id, exitDate: null },
+        orderBy: [{ joiningDate: "desc" }, { id: "desc" }],
+      });
+      const endedTenure = openHistory
+        ? await tx.employmentHistory.update({
+            where: { id: openHistory.id },
+            data: { exitDate: input.exitDate, exitReason: input.exitReason },
+          })
+        : null;
 
-    return updated;
-  });
+      if (existing.userId) {
+        await tx.user.update({
+          where: { id: existing.userId },
+          data: {
+            isActive: false,
+            passwordResetTokenHash: null,
+            passwordResetExpiresAt: null,
+          },
+        });
+
+        await revokeAllUserSessions(existing.userId, undefined, tx, now);
+      }
+
+      await writeAuditLog(
+        {
+          actorId: actor.id,
+          action: "EMPLOYEE_DEACTIVATED",
+          entityType: "Employee",
+          entityId: existing.id,
+          beforeJson: { status: EmployeeStatus.ACTIVE },
+          afterJson: {
+            status: EmployeeStatus.INACTIVE,
+            exitDate: input.exitDate.toISOString().slice(0, 10),
+            exitReason: input.exitReason,
+          },
+        },
+        tx,
+      );
+
+      await closeLeaveOnExit(
+        tx,
+        existing.id,
+        endedTenure,
+        updated.employmentType,
+        input.exitDate,
+        actor.id,
+        now,
+      );
+
+      return updated;
+    },
+    { timeout: 30_000 },
+  );
 }
 
 export async function reactivateEmployee(
@@ -1246,116 +1291,136 @@ export async function reactivateEmployee(
   let rawSetupToken: string | null = null;
   let targetEmail = "";
 
-  const updated = await serializableTransaction(client, async (tx) => {
-    const existing = await tx.employee.findUnique({
-      where: { id: input.employeeId },
-      select: {
-        id: true,
-        status: true,
-        workEmail: true,
-        userId: true,
-        user: { select: { role: true } },
-      },
-    });
-
-    if (!existing) {
-      throw new NotFoundError("Employee not found.");
-    }
-    if (existing.user && !canManageTargetRole(actor.role, existing.user.role)) {
-      throw new ForbiddenError(
-        "You do not have permission to reactivate this login.",
-      );
-    }
-    if (existing.status !== EmployeeStatus.INACTIVE) {
-      throw new ConflictError("Only inactive employees can be reactivated.");
-    }
-
-    targetEmail = existing.workEmail;
-
-    const overlappingTenure = await tx.employmentHistory.findFirst({
-      where: {
-        employeeId: existing.id,
-        OR: [{ exitDate: null }, { exitDate: { gte: input.joiningDate } }],
-      },
-      select: { id: true },
-    });
-    if (overlappingTenure) {
-      throw new ValidationError(
-        "Rehire date must be after the previous employment tenure.",
-      );
-    }
-
-    const { dept, desig, shift } = await validateAssignments(tx, input);
-
-    const resolvedManagerId = input.managerId
-      ? await validateAndPromoteManager(actor, input.managerId, existing.id, tx)
-      : null;
-
-    const emp = await tx.employee.update({
-      where: { id: existing.id },
-      data: {
-        status: EmployeeStatus.ACTIVE,
-        inactiveAt: null,
-        currentJoiningDate: input.joiningDate,
-        employmentType: input.employmentType,
-        confirmationDate: input.confirmationDate ?? null,
-        departmentId: dept.id,
-        designationId: desig.id,
-        managerId: resolvedManagerId,
-        defaultShiftId: shift.id,
-      },
-    });
-
-    await tx.employmentHistory.create({
-      data: {
-        employeeId: existing.id,
-        joiningDate: input.joiningDate,
-        confirmationDate: input.confirmationDate ?? null,
-        employmentTypeAtStart: input.employmentType,
-        departmentSnapshot: dept.name,
-        designationSnapshot: desig.title,
-      },
-    });
-
-    if (existing.userId) {
-      const randomSecret = randomBytes(32).toString("hex");
-      const freshHash = await hashPassword(randomSecret);
-      rawSetupToken = generateSessionToken();
-      const tokenHash = hashToken(rawSetupToken);
-      const expiresAt = new Date(Date.now() + SETUP_TOKEN_TTL_MS);
-
-      await tx.user.update({
-        where: { id: existing.userId },
-        data: {
-          isActive: true,
-          passwordHash: freshHash,
-          passwordResetTokenHash: tokenHash,
-          passwordResetExpiresAt: expiresAt,
+  const updated = await serializableTransaction(
+    client,
+    async (tx) => {
+      const existing = await tx.employee.findUnique({
+        where: { id: input.employeeId },
+        select: {
+          id: true,
+          status: true,
+          workEmail: true,
+          userId: true,
+          user: { select: { role: true } },
         },
       });
 
-      await revokeAllUserSessions(existing.userId, undefined, tx);
-    }
+      if (!existing) {
+        throw new NotFoundError("Employee not found.");
+      }
+      if (
+        existing.user &&
+        !canManageTargetRole(actor.role, existing.user.role)
+      ) {
+        throw new ForbiddenError(
+          "You do not have permission to reactivate this login.",
+        );
+      }
+      if (existing.status !== EmployeeStatus.INACTIVE) {
+        throw new ConflictError("Only inactive employees can be reactivated.");
+      }
 
-    await writeAuditLog(
-      {
-        actorId: actor.id,
-        action: "EMPLOYEE_REACTIVATED",
-        entityType: "Employee",
-        entityId: existing.id,
-        beforeJson: { status: EmployeeStatus.INACTIVE },
-        afterJson: {
-          status: EmployeeStatus.ACTIVE,
-          joiningDate: input.joiningDate.toISOString().slice(0, 10),
+      targetEmail = existing.workEmail;
+
+      const overlappingTenure = await tx.employmentHistory.findFirst({
+        where: {
+          employeeId: existing.id,
+          OR: [{ exitDate: null }, { exitDate: { gte: input.joiningDate } }],
         },
-      },
-      tx,
-    );
+        select: { id: true },
+      });
+      if (overlappingTenure) {
+        throw new ValidationError(
+          "Rehire date must be after the previous employment tenure.",
+        );
+      }
 
-    // TODO(leave): On reactivation/rehire, initialize current-year LeaveBalance rows and PRO_RATA_GRANT LeaveLedgerEntry rows (prior balances are never restored).
+      const { dept, desig, shift } = await validateAssignments(tx, input);
 
-    return emp;
-  });
+      const resolvedManagerId = input.managerId
+        ? await validateAndPromoteManager(
+            actor,
+            input.managerId,
+            existing.id,
+            tx,
+          )
+        : null;
+
+      const emp = await tx.employee.update({
+        where: { id: existing.id },
+        data: {
+          status: EmployeeStatus.ACTIVE,
+          inactiveAt: null,
+          currentJoiningDate: input.joiningDate,
+          employmentType: input.employmentType,
+          confirmationDate: input.confirmationDate ?? null,
+          departmentId: dept.id,
+          designationId: desig.id,
+          managerId: resolvedManagerId,
+          defaultShiftId: shift.id,
+        },
+      });
+
+      const tenure = await tx.employmentHistory.create({
+        data: {
+          employeeId: existing.id,
+          joiningDate: input.joiningDate,
+          confirmationDate: input.confirmationDate ?? null,
+          employmentTypeAtStart: input.employmentType,
+          departmentSnapshot: dept.name,
+          designationSnapshot: desig.title,
+        },
+      });
+
+      if (existing.userId) {
+        const randomSecret = randomBytes(32).toString("hex");
+        const freshHash = await hashPassword(randomSecret);
+        rawSetupToken = generateSessionToken();
+        const tokenHash = hashToken(rawSetupToken);
+        const expiresAt = new Date(Date.now() + SETUP_TOKEN_TTL_MS);
+
+        await tx.user.update({
+          where: { id: existing.userId },
+          data: {
+            isActive: true,
+            passwordHash: freshHash,
+            passwordResetTokenHash: tokenHash,
+            passwordResetExpiresAt: expiresAt,
+          },
+        });
+
+        await revokeAllUserSessions(existing.userId, undefined, tx);
+      }
+
+      await writeAuditLog(
+        {
+          actorId: actor.id,
+          action: "EMPLOYEE_REACTIVATED",
+          entityType: "Employee",
+          entityId: existing.id,
+          beforeJson: { status: EmployeeStatus.INACTIVE },
+          afterJson: {
+            status: EmployeeStatus.ACTIVE,
+            joiningDate: input.joiningDate.toISOString().slice(0, 10),
+          },
+        },
+        tx,
+      );
+
+      await closePreviousLeaveOnRehire(tx, tenure, actor.id);
+      await refreshLeaveEntitlements(
+        tx,
+        tenure,
+        emp.employmentType,
+        actor.id,
+        new Date(),
+        true,
+      );
+
+      return emp;
+    },
+    { timeout: 15_000 },
+  );
 
   if (rawSetupToken && targetEmail) {
     await trySendPasswordLink(sender, targetEmail, rawSetupToken, appOrigin);

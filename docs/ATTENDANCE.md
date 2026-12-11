@@ -67,9 +67,9 @@ All time calculations and display formatters live in a pure, unit-tested helper 
 1. **Off-Day & Holiday Precedence:**
    - **Holiday:** Active `PublicHoliday` (`isActive: true`) matching `attendanceDate` → `HOLIDAY`.
    - **Weekend:** `getDhakaDayOfWeek(attendanceDate)` is in `shift.defaultOffDays` (default `[5, 6]` = Friday & Saturday) → `WEEKEND`.
-2. **Leave Hook (`ON_LEAVE`):**
-   - Wave 1 adds a `// TODO(leave): check approved LeaveRequest for (employeeId, attendanceDate) -> ON_LEAVE` hook point.
-   - Leave approval/cancellation will convert un-punched system rows (`isOverridden === false && checkInAt === null`) between `ABSENT` and `ON_LEAVE`.
+2. **Approved Leave (`ON_LEAVE`):**
+   - Two approved working halves on the Dhaka shift-start date block check-in and generate `ON_LEAVE` attendance. Approval and cancellation reconcile unpunched system rows. Existing punches and HR overrides are preserved.
+   - One approved working half leaves the other half open for work. Apply the remaining half's clock window, grace period, and duration when classifying punches.
 3. **Working-Day Status:**
    - **On Check-In:** `isLate ? LATE : PRESENT`.
    - **On Check-Out:**
@@ -95,15 +95,16 @@ All time calculations and display formatters live in a pure, unit-tested helper 
   - Rejects future dates or `todayDhaka` (cannot finalize an incomplete day).
   - `// TODO(payroll): reject if targetDateStr falls in a payroll-locked period.`
   - **Eligibility From `EmploymentHistory`:** Queries `EmploymentHistory` rows where `joiningDate <= targetDate AND (exitDate IS NULL OR exitDate >= targetDate)` (with `employee.defaultShift`), rather than relying on `Employee.status` or `Employee.currentJoiningDate`. This accurately handles mid-month joins, historical exits, and rehires with gaps between tenures.
-  - Excludes employees who already have an `AttendanceRecord` for `targetDate`.
+  - Preserves existing punches and HR overrides. Existing unpunched system rows can enter or leave `ON_LEAVE` as approved coverage changes.
   - For each missing employee-date:
     - Active `PublicHoliday` → `HOLIDAY`
     - Else `dayOfWeek in employee.defaultShift.defaultOffDays` → `WEEKEND`
-    - Else (`// TODO(leave): approved LeaveRequest -> ON_LEAVE`) → `ABSENT`
+    - Else both working halves approved → `ON_LEAVE`
+    - Else → `ABSENT`
   - Inserts via `createMany({ data, skipDuplicates: true })` and writes `ATTENDANCE_DAY_FINALIZED` to `AuditLog` with generated counts. Re-running for the same date creates `0` rows (**strictly idempotent**).
 - **On-Demand & Self-Healing Missed Runs:**
   - Exposed to `HR_ADMIN` / `SUPER_ADMIN` via a **"Finalize Missing Days"** Server Action (`attendance:override`) and callable from a future cron endpoint.
-  - `finalizeAttendanceRange(fromDateStr, toDateStr, actorId?, now?)` (capped at 31 days per catch-up run up to yesterday) iterates day-by-day and fills any skipped days without modifying existing rows.
+  - `finalizeAttendanceRange(fromDateStr, toDateStr, actorId?, now?)` (capped at 31 days per catch-up run up to yesterday) applies the same rules day by day.
 
 ---
 
@@ -133,7 +134,7 @@ All time calculations and display formatters live in a pure, unit-tested helper 
 - **CRUD & Recomputation:**
   - List by `year` (with `includeArchived`), create, edit (`name`, `date`, `isLunar`, `notes`), and archive/unarchive (`isActive`).
   - Enforces unique `date` (`P2002` → friendly error).
-  - **Automatic System-Row Recomputation:** On creating, editing (both old and new dates if `date` changed), archiving, or unarchiving a `PublicHoliday`, transactionally recomputes all un-punched, non-overridden system rows (`isOverridden === false && checkInAt === null`) for the affected date(s) to `HOLIDAY` / `WEEKEND` / `ABSENT` (preserving `ON_LEAVE` once leave hooks are wired), leaving punched (`checkInAt !== null`) and overridden (`isOverridden === true`) rows untouched.
+  - **Automatic System-Row Recomputation:** Holiday calendar changes recalculate unpunched, non-overridden rows for the affected dates to `HOLIDAY`, `WEEKEND`, `ON_LEAVE`, or `ABSENT`. The same transaction flags pending and approved leave requests spanning an affected date for HR recalculation.
   - Writes `PUBLIC_HOLIDAY_CREATED`, `PUBLIC_HOLIDAY_UPDATED`, `PUBLIC_HOLIDAY_ARCHIVED`, or `PUBLIC_HOLIDAY_UNARCHIVED` to `AuditLog` including `recomputedCount`.
 
 ---
@@ -193,7 +194,7 @@ All views enforce server-side scope via `getAccessScope(actor, "attendance")` an
 1. **Shift Roster Assignments (`ShiftRosterAssignment`):** Wave 1 evaluates every employee against `Employee.defaultShiftId` and `Shift.defaultOffDays`; date-ranged rotating rosters and custom off-days arrive in Wave 2.
 2. **Attendance Regularization (`AttendanceRegularization`):** Employees cannot yet submit self-service missed-punch or late-waiver requests; HR handles corrections via `attendance:override` in Wave 1.
 3. **Compensatory Leave (`CompOffRequest`) & Late CL/LWP Penalties:** Automatic `1.0` CL / `LWP` deductions and weekend/holiday Comp-Off earning are deferred to Leave / Wave 2 integration.
-4. **Payroll Period Locking & Leave Reconciliation Hooks:** The payroll lock and leave reconciliation hooks (`ON_LEAVE` transitions on leave approval/cancellation and payroll-lock blocks on finalization/overrides) are documented `TODO` comments only in Wave 1.
+4. **Payroll Period Locking:** Payroll-lock blocks on finalization and overrides are deferred.
 5. **Geolocation / IP / Biometric Restrictions:** Web check-in does not restrict by office IP, GPS geofence, or biometric hardware.
 6. **Overtime Calculation:** Extra minutes beyond `shift.durationMinutes` are reflected in `workedMinutes` but not separately classified as overtime.
 7. **Scheduled Cron Runner:** `finalizeAttendanceDay` is idempotent and ready to invoke from a cron endpoint, but automated cron wiring is deferred until deployment setup.

@@ -1,4 +1,5 @@
 import { cache } from "react";
+import { io } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { ForbiddenError, UnauthorizedError } from "@/lib/errors";
@@ -17,6 +18,7 @@ export const getCurrentSession = cache(
     if (!rawToken) {
       return null;
     }
+    await io();
     return validateSession(rawToken);
   },
 );

@@ -1,248 +1,71 @@
-# Leave Module Design (Wave 1): HRM Web Application
+# Leave Module Design (Wave 1)
 
-**Module:** `src/modules/leave/`  
-**Database Backing:** `LeavePolicyConfig`, `LeaveBalance`, `LeaveLedgerEntry`, `LeaveRequest`, `LeaveRequestDay` (proposed Wave 1.1 addition), `Employee`, `EmploymentHistory`, `Shift`, `PublicHoliday`, `AttendanceRecord`, `AuditLog` (Prisma 7 + Neon PostgreSQL)  
-**Scope:** Wave 1 MVP only (`LeavePolicyConfig`, `LeaveBalance`, `LeaveLedgerEntry`, `LeaveRequest`). Excludes `CompOffRequest`, `AttendanceRegularization`, `ShiftRosterAssignment`, and automated late CL/LWP penalty deductions (Wave 2).  
-**Authorization:** Enforced in server-side services & Server Actions via `requireUser()`, `requirePermission()`, and `src/modules/auth/scope.ts`.
+Wave 1 covers Sick, Casual, and Earned Leave for the single-company HRM application. Comp-Off, employee-requested unpaid leave, automatic late penalties, rotating rosters, attendance regularization, and payroll locking remain deferred. The backend uses the employee's default shift and the active public holiday calendar.
 
----
+## 1. Calendar and policy
 
-## 1. Alignments & Disagreements With Existing Docs
+- Leave dates are Asia/Dhaka calendar dates. Each calendar date is charged to the balance for its own leave year. One request may span two adjacent calendar years.
+- The annual Sick and Casual defaults are 10 and 7 days. In the joining year, the joining month counts as a full month through the 15th and as half a month after the 15th. Round the resulting entitlement to the nearest half-day. Full annual grants resume in later years for continuing tenures.
+- Earned Leave accrues only for full calendar months of confirmed permanent employment. Count the confirmation month only when the effective confirmation date is the first and the tenure covers the full month. The default is one day per completed month. Lazy accrual uses an idempotency key per employee and month.
+- Exclude non-working days using the default shift's off-days and active holidays. For Sick Leave, count off-days strictly inside a single request when working Sick Leave days bound them on both sides. Leading and trailing off-days are excluded, as are off-days across separate requests.
+- Employees can request one half-day on a single working date, or a full-day range. Backdating defaults to 30 Dhaka calendar days and minimum notice to zero. A request must fall within the current employment tenure.
+- HR confirms an offline proof review when counted Sick Leave exceeds the lowest configured threshold across its charged years (three days by default). This confirmation is recorded in the HR approval audit entry. The manager queue carries no submission reason or proof details.
+- The target year's policy and funded balance are required. A January date can be requested in December if its own balance is already funded. Requests cannot borrow from December or from anticipated Earned Leave accrual.
 
-Before writing code, note these explicit points where this design reconciles `prisma/schema.prisma`, `docs/DATABASE.md`, `docs/AUTH.md`, and the prompt:
+## 2. Slots and cross-year accounting
 
-1. **2-Stage Approval vs. `assignedApproverId` Fallback:**
-   - `prisma/schema.prisma` and `docs/DATABASE.md` specify a 2-stage workflow (`PENDING_HR` → `PENDING_MANAGER` → `APPROVED`).
-   - If an employee has no `managerId` and no `department.headEmployeeId`, `assignedApproverId` resolves to an active `HR_ADMIN` / `SUPER_ADMIN` employee (fallback).
-   - **Alignment needed:** In `src/modules/auth/scope.ts`, `canApproveLeaveRequest(actor, "manager", request)` currently requires `actor.role === Role.MANAGER` (unless `SUPER_ADMIN`). To allow an `HR_ADMIN` who is explicitly `assignedApproverId` to complete Stage 2 (while still forbidding self-approval), we will update `canApproveLeaveRequest` so `request.assignedApproverId === actor.employeeId` is permitted for `MANAGER` or `HR_ADMIN` (and `HR_ADMIN` can approve Stage 2 if `assignedApproverId === null`).
-2. **`LEAVE_RESERVE` / `LEAVE_RELEASE` Ledger Entries:**
-   - `prisma/schema.prisma`'s `LedgerEntryType` enum does not yet include `LEAVE_RESERVE` or `LEAVE_RELEASE`. Adding them in a new migration ensures **every** `LeaveBalance` mutation (including `pending` reservation on submit and `pending` release on reject/cancel) is backed by an append-only `LeaveLedgerEntry` so `reconcileBalances` can recompute all columns (`entitled`, `carriedForward`, `accrued`, `used`, `pending`, `expired`) purely from the ledger.
-3. **Additional Atomic Permissions:**
-   - `src/modules/auth/permissions.ts` already defines `leave:apply`, `leave:read`, `leave:approve_hr`, `leave:approve_manager`, `leave:policy_write`. We will add `leave:cancel_any` and `leave:adjust_balance` (for `HR_ADMIN` and `SUPER_ADMIN`).
+- Each counted date is stored as one or two `LeaveRequestSlot` rows. Each row represents the first or second half of a Dhaka date and records whether it was a working day when counted. A full working day and a sandwiched Sick Leave off-day each occupy both halves.
+- A partial unique index on employee, date, and half keeps pending and approved requests from occupying the same slot, even across leave types. Distinct halves and multiple non-overlapping pending requests are allowed. When a request is rejected or cancelled, record the release timestamp and retain its slot history. Use restrictive foreign keys, including a composite link that ties the slot's employee to its request.
+- Submission creates the request, occupies its slots, reserves the balance for each affected year, writes a ledger entry per year, and audits the result in one serializable transaction. An unavailable slot or insufficient balance in either year rolls back the whole request. The first milestone provides this server-side submission service for funded balances.
+- Remove the single-year database restriction in a new migration. The slot migration expects the legacy request table to be empty because the previous application had no Leave submission flow. If it contains manually imported requests, stop and reconcile their historical date and slot coverage before deployment.
 
----
+## 3. Balances and ledger
 
-## 2. Proposed Schema Additions (New Migration Only)
+Available balance is `entitled + carriedForward + accrued - used - pending - expired`. Each column and the result must remain non-negative. Use exact decimals for persistence and half-day counts for slot arithmetic.
 
-We will **not** edit any existing migration. A single new Prisma migration will add:
+| Event                              | Effect by leave year                                                                                                |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Opening balance                    | Snapshot all six balance columns and the resulting available total. Existing grants and usage retain their amounts. |
+| Initial or pro-rata grant          | Increase entitlement.                                                                                               |
+| Earned Leave accrual               | Increase accrued days for the eligible month.                                                                       |
+| Submit                             | Increase pending days.                                                                                              |
+| Reject or withdraw pending request | Release pending days and occupied slots.                                                                            |
+| Final approval                     | Decrease pending days and increase used days.                                                                       |
+| Cancel approved request            | Decrease used days and release occupied slots.                                                                      |
+| Correct a request                  | Apply the net change to pending or used days in each affected year and retain the original postings.               |
+| Exit forfeiture                    | Move unused days to expired and keep the tenure's grants and used days in the ledger.                               |
+| Rollover                           | Close the prior year's unused balance and credit eligible Earned Leave to the next year, up to 40 days by default.  |
+| HR adjustment                      | Apply an auditable adjustment that preserves all balance invariants.                                                |
 
-1. **`LedgerEntryType` enum values:** `LEAVE_RESERVE`, `LEAVE_RELEASE`.
-2. **`LeavePolicyConfig` optional policy fields:**
-   - `maxBackdatedDays Int @default(30)` (employee self-service backdate limit; HR/Super Admin may bypass if needed or use `<= 90` days)
-   - `minNoticeDays Int @default(0)` (default `0` days notice)
-   - `sandwichRuleEnabled Boolean @default(false)` (controls single-request sandwich counting for `EARNED` leave)
-3. **`LeaveRequestDay` table:**
-   - Stores the exact counted calendar dates for each `LeaveRequest`, enabling O(1) `finalizeAttendanceDay` and `AttendanceRecord` `ON_LEAVE` conversion/reversal without scanning date ranges, and distinguishing counted working days from excluded weekends/holidays.
-   - `onDelete: Restrict` on `employeeId`, `Cascade` or `Restrict` on `leaveRequestId` (`Restrict` everywhere per `docs/DATABASE.md` — requests are never hard-deleted).
-4. **Raw-SQL `CHECK` Constraints on `LeaveBalance`:**
-   - `entitled >= 0`, `carriedForward >= 0`, `accrued >= 0`, `used >= 0`, `pending >= 0`, `expired >= 0`, and `(entitled + carriedForward + accrued - used - pending - expired) >= 0`.
+Request movements have an idempotency key per request, event, leave type, and year. Each entry stores both the number of days posted and the change in available days. Approval moves pending to used without changing available days. The opening entry is a reconciliation baseline for any earlier ledger history. The seed script writes the same kind of opening entry for newly seeded balances.
 
-### Mermaid ERD Fragment (Additions & Core Relations)
+Hire and rehire initialize Sick, Casual, and Earned Leave for the Dhaka calendar year, or the joining year for a future start. Use the policy for that year and initialize missing policy rows from the schema defaults. An employee hired as permanent without a separate confirmation date is eligible from the joining date. Confirmation, balance reads, and valid applications refresh current-year accrual for completed months. Reads and applications initialize missing current-year entitlements for existing active employees. Existing opening balances keep their amounts. For an imported opening balance with positive accrual, treat completed months before its snapshot as already accounted for because the source month entries are unavailable.
 
-```mermaid
-erDiagram
-    Employee ||--o{ LeaveBalance : "holds"
-    Employee ||--o{ LeaveLedgerEntry : "records"
-    Employee ||--o{ LeaveRequest : "applies"
-    Employee ||--o{ LeaveRequestDay : "has leave days"
-    LeaveRequest ||--o{ LeaveRequestDay : "expands into"
-```
+Catch up completed months in the prior year when it has an Earned Leave balance and policy and has yet to roll over. This posts December to its own year. On exit, catch up eligible Earned Leave through the effective exit date, limited to completed months. Cancel pending requests, release their reservations and slots, and expire the old tenure's unused balances. Clear assigned reviews from the departing approver and flag approved leave beyond the exit date for HR correction. A same-year rehire receives new pro-rata grants and can accrue Earned Leave only for its new tenure. The balance columns and ledger preserve prior grants, use, and forfeiture.
 
----
+Run the year-end carry-forward process after settling old-year reservations. Settle the full old-year Earned Leave amount, including both the amount carried forward and the excess that lapses. Use explicit HR corrections for changes to a closed year. Carry-forward automation and manual adjustments are later work.
 
-## 3. Policy & Configuration (`LeavePolicyConfig`)
+## 4. Approval and cancellation
 
-- All quotas, accrual rates, caps, and thresholds are read from `LeavePolicyConfig` for the target `leaveYear` (never hardcoded).
-- **Default Policy Seed Values (`LeavePolicyConfig`):**
-  - `sickAnnualQuota`: `10.0` days/year (pro-rated on hire/reactivation, not carried forward, resets to `0` at year-end).
-  - `casualAnnualQuota`: `7.0` days/year (pro-rated on hire/reactivation, not carried forward, resets to `0` at year-end).
-  - `earnedMonthlyAccrual`: `1.0` day/completed calendar month **after confirmation** (`employmentType === PERMANENT` and `confirmationDate` reached).
-  - `earnedMaxCarryForward`: `40.0` days cap at year-end rollover.
-  - `sickProofThresholdDays`: `3` days (consecutive/request days > `3` flags medical note/proof requirement — see Known Gaps for file upload).
-  - `maxBackdatedDays`: `30` days.
-  - `minNoticeDays`: `0` days.
-  - `sandwichRuleEnabled`: `false` (configurable per Open Question #2).
-- **LWP (`LeaveType.LWP`):** Unpaid leave has no annual quota cap; requests are tracked in `LeaveRequest` and recorded in `LeaveLedgerEntry` (`LWP_RECORDED`) on final approval.
-- **HR Policy Editing (`leave:policy_write`):** HR Admin / Super Admin can update `LeavePolicyConfig` for a leave year; writes `LEAVE_POLICY_UPDATED` with before/after JSON to `AuditLog`.
+1. Submit to HR and reserve the requested slots and days. HR can approve to advance or reject with a reason.
+2. Resolve the second reviewer at submission from the direct manager, then the department head. The candidate needs an active employee profile and login and an eligible Manager or Super Admin role. Skip self-assignment. If neither qualifies, place the request in the reassignment queue. Designate an eligible Manager or Super Admin explicitly. Super Admin can exercise an audited override without bypassing self-approval or reviewer separation.
+3. Require two different reviewer User IDs. Nobody can approve their own request. A stage-two reviewer can approve or reject with a reason as appropriate. Use a conditional status transition in the same transaction as the balance movement, slot change, and any attendance updates.
+4. Employees can withdraw pending requests. For approved future leave, an authorized HR admin or the assigned reviewer records the cancellation and its reason. Once leave starts, HR handles changes through an audited correction.
+5. Keep an assigned reviewer when a reporting line changes. Clear ineligible assignments into the reassignment queue and audit reassignment. Keep the holiday recalculation flag separate from reviewer assignment.
 
----
+HR approval keeps the days reserved. Final approval moves them from pending to used and reconciles attendance in the same transaction. Rejection at either stage records a reason and releases the days and slots. Requests flagged for recalculation can be rejected while their calculation is unresolved. HR can assign an eligible second reviewer from the reassignment queue.
 
-## 4. Balances, Append-Only Ledger & Lazy Accrual
+Employees can withdraw pending requests in My Leave. Assigned managers can cancel future approved requests from their queue. HR Admins and Super Admins can cancel those requests or correct approved leave and flagged pending leave from the HR queue. Future cancellation requires a reason and applies before the Dhaka start date. HR corrections require a reason and can recalculate using the active holiday calendar, shorten dates within the current request and original tenure, reduce full-day leave to one half, or void the request. Submit a separate request for dates outside the current request. If the calendar leaves no working days, HR can void the request. HR confirms offline proof again when a changed approved Sick Leave request still exceeds its proof threshold. A changed request waiting for its second review returns to HR review.
 
-### 4.1 Ledger Entry Types & Balance Effects
+## 5. Attendance and calendar corrections
 
-Every `LeaveBalance` mutation executes inside `prisma.$transaction` alongside a `LeaveLedgerEntry`. Idempotency is enforced by `@@unique([referenceType, referenceId, entryType, leaveType, leaveYear])`.
+- Evaluate a leave slot on the same Dhaka shift-start date used by attendance, including overnight shifts. Block check-in when both working halves are approved. One approved half leaves the other half available for punching. Use the remaining half's start and grace window for lateness and apply the standard short-shift threshold to its duration. Preserve the actual work minutes in the attendance record and use only the overlap with the remaining half to classify attendance. If no punches are recorded for a shift with one approved half, finalization marks the unworked shift `ABSENT`.
+- Create or update eligible system attendance for full-day leave. Preserve punched rows and HR overrides. A sandwiched off-day still reports as a weekend or holiday in attendance.
+- Recompute attendance when approval or cancellation changes coverage, taking any other approved half on the same date into account. Recalculate only system-generated rows that remain eligible for changes.
+- When a public holiday changes, flag affected pending and approved requests on the old and new dates, including requests where an off-day was originally excluded. Holiday changes recompute system attendance immediately. An audited HR correction saves revised slots, the per-year balance and ledger movements, and attendance together. Released slots are retained as history. Reductions for settled years or ended tenures return days to expired balance. Corrections cannot add charges to those balances.
 
-| `LedgerEntryType` | Effect on `LeaveBalance` | `referenceType` / `referenceId` |
-| :--- | :--- | :--- |
-| `INITIAL_GRANT` | `+entitled` | `"POLICY_YEAR"` / `<employeeId>:<year>` |
-| `PRO_RATA_GRANT` | `+entitled` (on hire/rehire) | `"TENURE_HIRE"` / `<employmentHistoryId>` |
-| `MONTHLY_ACCRUAL` | `+accrued` (EL `+1.0`/month) | `"MONTHLY_ACCRUAL"` / `<employeeId>:<YYYY-MM>` |
-| `LEAVE_RESERVE` | `+pending` (on submit) | `"LEAVE_REQUEST"` / `<leaveRequestId>` |
-| `LEAVE_RELEASE` | `-pending` (on reject / cancel pending) | `"LEAVE_REQUEST"` / `<leaveRequestId>` |
-| `LEAVE_DEDUCTION` | `-pending`, `+used` (on final approval) | `"LEAVE_REQUEST"` / `<leaveRequestId>` |
-| `LEAVE_RESTORE` | `-used` (on cancel after approval) | `"LEAVE_REQUEST"` / `<leaveRequestId>` |
-| `YEAR_END_CARRY_FORWARD` | `+carriedForward` (new year EL, capped at `40`) | `"YEAR_END_JOB"` / `<employeeId>:<newYear>` |
-| `YEAR_END_RESET` | `+expired` (clears unused `SL`/`CL` and excess `EL > 40`) | `"YEAR_END_JOB"` / `<employeeId>:<oldYear>` |
-| `MANUAL_ADJUSTMENT` | `+entitled` (signed delta, HR reason ≥ 10 chars) | `"MANUAL_ADJUSTMENT"` / `<cuid>` |
-| `LWP_RECORDED` | No `LeaveBalance` quota change (tracks unpaid days) | `"LEAVE_REQUEST"` / `<leaveRequestId>` |
+## 6. Access, audit, and delivery
 
-**Available Balance Formula:**  
-`available = entitled + carriedForward + accrued - used - pending - expired`
-
-### 4.2 Reconciliation (`reconcileLeaveBalances`)
-- Recomputes expected `entitled`, `carriedForward`, `accrued`, `used`, `pending`, `expired` by aggregating `LeaveLedgerEntry` rows per `(employeeId, leaveYear, leaveType)` and reports any drift against `LeaveBalance`.
-
-### 4.3 Lazy, Idempotent Earned Leave Accrual (No Cron)
-- Triggered automatically whenever `getLeaveBalances` or `applyLeave` runs for an employee in `leaveYear`:
-  - Checks `employee.status === ACTIVE`, `employee.employmentType === PERMANENT`, and `employee.confirmationDate !== null`.
-  - Iterates over **completed** calendar months in `leaveYear` (months `< currentDhakaMonth`) where the employee had an active `EmploymentHistory` tenure covering the full/eligible month and `month >= confirmationMonth`.
-  - Inserts `MONTHLY_ACCRUAL` (`+earnedMonthlyAccrual`) with idempotency key `("MONTHLY_ACCRUAL", "${employeeId}:${YYYY-MM}", MONTHLY_ACCRUAL, EARNED, leaveYear)`, catching up any missed months cleanly without duplicates.
-  - On **Confirmation** (`employees/service.ts` hook): marks eligibility; lazy accrual credits completed eligible months on next read/apply.
-
-### 4.4 On-Demand Year-End Carry-Forward & Expiry
-- `runYearEndRollover(actor, { fromYear, toYear })` (idempotent via `"YEAR_END_JOB"` reference keys):
-  - `SICK` and `CASUAL`: remaining unused balance expires (`YEAR_END_RESET`).
-  - `EARNED`: remaining unused balance carries forward up to `LeavePolicyConfig.earnedMaxCarryForward` (`40.0`) into `toYear` (`YEAR_END_CARRY_FORWARD`); any excess above the cap expires (`YEAR_END_RESET`).
-
-### 4.5 Hire & Rehire Hooks (`src/modules/employees/service.ts`)
-- **On Hire / Reactivation:** Initializes current-year `LeaveBalance` rows (`SICK`, `CASUAL`, `EARNED`) and writes `PRO_RATA_GRANT` `LeaveLedgerEntry` rows for `SICK` and `CASUAL` (rounded to nearest `0.5` day based on remaining months in the year from `joiningDate`). Prior balances on rehire are **never restored**.
-
-### 4.6 HR Manual Balance Adjustment (`leave:adjust_balance`)
-- Requires `reason` ≥ 10 characters; **nobody can adjust their own balance** (`targetEmployeeId === actor.employeeId` → `ForbiddenError`).
-- Rejects negative resulting `available` balance. Writes `MANUAL_ADJUSTMENT` ledger entry and `LEAVE_BALANCE_ADJUSTED` audit entry.
-
----
-
-## 5. Applying for Leave (`leave:apply`)
-
-- **Day Counting (`countLeaveDays`):**
-  - Iterates calendar dates `[startDate, endDate]` in `Asia/Dhaka`.
-  - Excludes `Shift.defaultOffDays` (`0–6`, Sunday = `0`) and active `PublicHoliday` dates (`isActive: true`).
-  - **Half-Day (`FIRST_HALF` / `SECOND_HALF`):** Allowed only when `startDate === endDate` and that date is a working day (`totalDays = 0.5`).
-  - **Sandwich Rule (Single Request Only):** If `LeavePolicyConfig.sandwichRuleEnabled` is `true` for the leave type, weekends/holidays falling strictly *between* the first and last working day within that single request are counted; leading/trailing off-days are always excluded. Never spans across separate requests.
-  - Rejects if `totalDays <= 0`.
-- **Validations:**
-  - `employee.status === ACTIVE` and `startDate >= activeTenure.joiningDate` (`EmploymentHistory`).
-  - **Single Leave Year Only:** `startDate.year === endDate.year` (rejects cross-year requests with `"Leave requests cannot span two calendar years. Please submit separate requests."`).
-  - **No Overlap:** Rejects if any `PENDING_HR`, `PENDING_MANAGER`, or `APPROVED` `LeaveRequest` overlaps `[startDate, endDate]`.
-  - **Backdated & Notice Rules:** Rejects `startDate < todayDhaka - maxBackdatedDays` (and enforces `minNoticeDays` if > 0).
-  - **Sufficient Balance (except `LWP`):** Verifies `available >= totalDays` (after running lazy EL accrual).
-  - **Sick Leave > `sickProofThresholdDays`:** Requires `medicalNoteConfirmed` / `attachmentUrl` note (file upload deferred; see Known Gaps).
-- **Concurrency-Safe Reservation:**
-  - Inside `prisma.$transaction`: runs conditional `updateMany` on `LeaveBalance` checking `(entitled + carriedForward + accrued - used - pending - expired) >= totalDays` (raw SQL / atomic conditional update) so two simultaneous requests cannot both overspend `available`. Creates `LeaveRequest`, `LeaveRequestDay` rows, `LEAVE_RESERVE` ledger entry, and `LEAVE_REQUEST_SUBMITTED` audit entry.
-
----
-
-## 6. Approval Workflow & State Machine
-
-### 6.1 State Machine Diagram
-
-```mermaid
-stateDiagram-v2
-    [*] --> PENDING_HR : "Submit (Employee: reserve pending)"
-    PENDING_HR --> PENDING_MANAGER : "HR Approve Stage 1"
-    PENDING_HR --> REJECTED : "HR Reject (reason required, release pending)"
-    PENDING_HR --> CANCELLED : "Employee / HR Cancel (release pending)"
-    PENDING_MANAGER --> APPROVED : "Assigned Approver / Admin Approve (deduct + ON_LEAVE)"
-    PENDING_MANAGER --> REJECTED : "Assigned Approver / Admin Reject (reason required, release pending)"
-    PENDING_MANAGER --> CANCELLED : "Employee / HR Cancel (release pending)"
-    APPROVED --> CANCELLED : "Employee (before startDate) / HR Cancel (restore + revert ON_LEAVE)"
-```
-
-### 6.2 Approver Resolution (`assignedApproverId`)
-- Resolved at submission:
-  1. `employee.managerId` (if active)
-  2. Else `employee.department.headEmployeeId` (if active and not the requester)
-  3. Else first active `HR_ADMIN` / `SUPER_ADMIN` employee (excluding the requester)
-- **Self-Approval Forbidden:** Nobody can approve their own request (`actor.employeeId === request.employeeId` → `ForbiddenError`).
-- **HR Reassign:** `HR_ADMIN` / `SUPER_ADMIN` can reassign `assignedApproverId` on pending requests (must be an active `MANAGER`/`HR_ADMIN`/`SUPER_ADMIN` and not the requester).
-- **Employee / Approver Deactivation Hooks (`employees/service.ts`):**
-  - Deactivating an employee cancels their `PENDING_HR` / `PENDING_MANAGER` requests (releasing `pending` balance) and clears `recalculationRequired` / flags pending requests where they are `assignedApproverId` for HR reassignment.
-  - Changing an employee's `managerId` leaves existing `LeaveRequest.assignedApproverId` untouched; HR can reassign manually.
-
-### 6.3 Concurrency & Notifications
-- **Concurrency:** Stage transitions use conditional `updateMany({ where: { id, status: expectedStatus } })` + idempotent `LeaveLedgerEntry` keys so double-clicks or racing approvers never double-deduct.
-- **Email Notifications (`EmailSender`):** Sends non-sensitive notifications (no leave `reason` or medical notes in email body) on submit (to HR), Stage 1 approval (to `assignedApproverId`), final approval/rejection (to employee), and cancellation (to approver/HR).
-
----
-
-## 7. Attendance Integration (`src/modules/attendance/service.ts`)
-
-1. **On Final Approval (`APPROVED`):**
-   - Atomically inside the approval transaction, for each `LeaveRequestDay`:
-     - **Full-day (`1.0`):** Converts any existing un-punched, non-overridden `AttendanceRecord` (`checkInAt === null && isOverridden === false`) to `ON_LEAVE`, or creates an `ON_LEAVE` row if none exists. Punched (`checkInAt !== null`) and overridden (`isOverridden === true`) rows are **never touched**.
-     - **Half-day (`0.5`):** Marks `ON_LEAVE` only if no punch exists; if the employee works the other half of the day, check-in/check-out records their worked minutes and `recompute` preserves punched rows.
-2. **On Cancellation After Approval (`APPROVED` → `CANCELLED`):**
-   - Atomically reverses un-punched, non-overridden `ON_LEAVE` rows for those dates back to `HOLIDAY` / `WEEKEND` / `ABSENT` (for past finalized dates; removes future un-punched placeholder rows if `date >= todayDhaka` or recomputes past dates).
-3. **`attendance/service.ts` Hook Replacements:**
-   - `checkIn`: checks approved `LeaveRequestDay` -> sets `ON_LEAVE` (or blocks full-day leave punch? — see Open Question #4).
-   - `finalizeAttendanceDay`: checks approved `LeaveRequestDay` -> generates `ON_LEAVE` instead of `ABSENT`.
-   - `recomputeSystemRowsForDate`: preserves `ON_LEAVE` when an approved `LeaveRequestDay` exists.
-
----
-
-## 8. Views, Scope & Security Rules
-
-- **Server-Side Scope (`src/modules/auth/scope.ts`):**
-  - `own` (`EMPLOYEE`): `/leave` (My Leave: balances, apply form, own request history, cancel).
-  - `team` (`MANAGER`): `/leave/approvals` (assigned pending queue), `/leave/team` (team calendar/list — dates & leave type/status only, **never** other employees' `reason` or medical details).
-  - `all` (`HR_ADMIN`, `SUPER_ADMIN`): `/leave/company` (date range ≤ 92 days, department, type, status filters, mandatory pagination `startDate desc, id asc`), `/leave/policy` (policy config, balance adjustment, year-end rollover, reconciliation report, reassign approver).
-- **Audit Redaction:** All state transitions and balance adjustments write `AuditLog` (`LEAVE_REQUEST_*`, `LEAVE_BALANCE_*`, `LEAVE_POLICY_UPDATED`), logging `{ reasonChanged: true, reasonLength }` instead of raw leave `reason` text.
-
----
-
-## 9. Existing Files & Functions to Modify
-
-1. `prisma/schema.prisma` + new migration: add `LEAVE_RESERVE` / `LEAVE_RELEASE`, `LeavePolicyConfig` fields, `LeaveRequestDay`, and raw-SQL `CHECK` constraints on `LeaveBalance`.
-2. `src/modules/auth/permissions.ts` & `permissions.test.ts`: add `leave:cancel_any`, `leave:adjust_balance`.
-3. `src/modules/auth/scope.ts` & `scope.test.ts`: update `canApproveLeaveRequest` for `HR_ADMIN` fallback `assignedApproverId`; add `stripLeaveReasonForViewer` helper.
-4. `src/lib/email.ts`: add `sendLeaveNotificationEmail` to `EmailSender` & `ConsoleEmailSender`.
-5. `src/modules/employees/service.ts`: wire the 4 `// TODO(leave)` hooks in `createEmployee`, `confirmEmployee`, `deactivateEmployee`, `reactivateEmployee`.
-6. `src/modules/attendance/service.ts`: wire the 3 `// TODO(leave)` hooks in `checkIn`, `finalizeSingleDayTx`, `recomputeSystemRowsForDate`.
-7. `src/app/(protected)/layout.tsx`: add Leave sidebar links (`Leave`, `Leave Approvals`, `Team Leave`, `Company Leave`, `Leave Policy`).
-
----
-
-## 10. Chunked Implementation Plan (Approvable Sequentially)
-
-- **Chunk A1 — Migration, Permissions, Scope & Pure Logic + Unit Tests:**
-  - New Prisma migration (`LeaveRequestDay`, `LEAVE_RESERVE`/`LEAVE_RELEASE`, `CHECK` constraints), `permissions.ts`, `scope.ts`, `src/modules/leave/{time,counting,accrual,state-machine,schemas}.ts`, and unit tests (`counting.test.ts`, `accrual.test.ts`, `state-machine.test.ts`, `schemas.test.ts`).
-- **Chunk A2 — Policy, Balances, Ledger, Reconciliation & Lazy Accrual Services + Integration Tests:**
-  - `LeavePolicyConfig` CRUD, `LeaveBalance` + `LeaveLedgerEntry` transactional helpers, `reconcileLeaveBalances`, lazy EL accrual, year-end rollover, HR manual adjustment, and Neon integration tests.
-- **Chunk A3 — Apply & Reserve Flow + Employee Lifecycle Hooks + Integration Tests:**
-  - `applyLeave` (validation, day counting, conditional balance reservation, `LeaveRequestDay`, email notification), plus wiring `employees/service.ts` hire/confirm/deactivate/rehire hooks and Neon integration tests (including concurrency & forced-failure rollback).
-- **Chunk A4 — Approval, Reject, Cancel, Reassign & Attendance Integration + Integration Tests:**
-  - Stage 1 HR approve/reject, Stage 2 Manager/Approver approve/reject, cancel (before/after approval), HR reassign, wiring `attendance/service.ts` `ON_LEAVE` hooks, and Neon integration tests.
-- **Chunk A5 — Scoped Reads, Reports & Server Actions RBAC + Integration Tests:**
-  - `getMyLeave`, `getApprovalQueue`, `getTeamLeave`, `getCompanyLeave` (92-day cap, pagination), `actions.ts` (`requirePermission` + Zod), and integration/unit tests (scope isolation, reason stripping, 403 for all unauthorized roles).
-- **Chunk B1 — Employee Screens (`/leave`) + Playwright E2E:**
-  - My Leave page (balances, apply form, request list, cancel) + E2E (apply, cancel, self-approval blocked).
-- **Chunk B2 — Approver, Team & HR Screens (`/leave/approvals`, `/leave/team`, `/leave/company`, `/leave/policy`) + Playwright E2E:**
-  - Approver queue, team calendar, company overview, HR policy/adjustment/reconciliation UI + E2E (2-stage approve → balance & `ON_LEAVE` attendance update, reject path, non-assigned manager blocked).
-
----
-
-## 11. Open Questions (With Recommended Defaults)
-
-1. **Stage 2 Approval Fallback (`assignedApproverId`):** When an employee has neither a direct `managerId` nor a `department.headEmployeeId`, should `assignedApproverId` resolve to an `HR_ADMIN` (allowing that `HR_ADMIN` to also perform Stage 2, or auto-completing at Stage 1)?
-   - **Recommended default:** Resolve `assignedApproverId` to an active `HR_ADMIN`/`SUPER_ADMIN` (excluding the requester) and allow that assigned admin (or `SUPER_ADMIN`) to approve Stage 2.
-2. **Sandwich Rule Scope:** Should `sandwichRuleEnabled` default to `false` (exclude all weekends/holidays inside a request) or `true` for `EARNED` leave only?
-   - **Recommended default:** `false` by default in `LeavePolicyConfig` (configurable to `true` by HR for `EARNED` leave).
-3. **Employee Cancel After Approval:** May an employee cancel an `APPROVED` request only strictly before `startDate` (`todayDhaka < startDate`), while `HR_ADMIN`/`SUPER_ADMIN` (`leave:cancel_any`) can cancel on or after `startDate`?
-   - **Recommended default:** Yes — employees can self-cancel `APPROVED` requests only when `todayDhaka < startDate`; HR can cancel any non-cancelled request.
-4. **Check-In on an `APPROVED` Full-Day `ON_LEAVE` Date:** If an employee has an approved full-day leave for today, should `checkIn` be blocked (`"You have approved leave for today"`) or allowed?
-   - **Recommended default:** Block `checkIn` on an approved full-day leave date (and allow HR to cancel the leave if the employee worked instead).
-5. **Backdated Leave Limit:** Is `maxBackdatedDays = 30` for employees (with HR override/bypass via `leave:policy_write` or `apply`?) acceptable?
-   - **Recommended default:** `30` days default in `LeavePolicyConfig`.
-
----
-
-## 12. Known Gaps (Deferred Post-Wave 1)
-
-1. **Compensatory Leave (`CompOffRequest`) & Late CL/LWP Penalties:** Deferred to Wave 2.
-2. **Attachment File Upload for Medical Proof:** Wave 1 captures a text/URL note when sick leave exceeds `sickProofThresholdDays`; binary file storage (S3/R2) is deferred.
-3. **Approver Out-of-Office Delegation:** Temporary delegation rules while a manager is on leave are deferred; HR uses manual reassign in Wave 1.
-4. **In-App Notification Inbox:** Notifications use `EmailSender` (`ConsoleEmailSender` in dev) rather than a persistent bell/inbox UI.
-5. **Automated Stale-Request Escalation:** HR can view pending requests in `/leave/approvals` and `/leave/company`, but automated SLA escalation emails/reminders are deferred.
-6. **Payroll Export / Lock Integration:** Leave balances and LWP ledger entries are recorded, while payroll period locking remains a `TODO(payroll)` hook.
+- Every active linked employee with `leave:apply` can submit their own request. Own reads apply to all roles. Managers see assigned approval work and team calendar data within existing scope. HR Admin and Super Admin have company reporting and policy access under their relevant permissions.
+- Keep reasons and proof in authorized request records. Audit records capture the actor, state and balance changes, and reason metadata. Notifications exclude reasons and proof.
+- My Leave at `/leave` displays the signed-in employee's current Dhaka-year balances and paginated requests, newest first, including rejection and cancellation reasons. HR reviews and assigns reviewers at `/leave/approvals/hr`. Managers review assigned requests at `/leave/approvals`, which also serves as the Super Admin override queue. The attendance backfill migration reconciles eligible full-day leave approved before the integration.

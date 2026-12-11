@@ -128,6 +128,15 @@ export async function overrideAttendanceAction(
   }
 }
 
+function refreshHolidayViews() {
+  revalidatePath("/attendance/holidays");
+  revalidatePath("/attendance/company");
+  revalidatePath("/attendance/team");
+  revalidatePath("/attendance");
+  revalidatePath("/leave/approvals/hr");
+  revalidatePath("/leave/approvals");
+}
+
 export async function createPublicHolidayAction(
   formData: FormData,
 ): Promise<AttendanceActionResult> {
@@ -148,9 +157,7 @@ export async function createPublicHolidayAction(
     }
 
     const res = await createPublicHoliday(actor, parsed.data);
-    revalidatePath("/attendance/holidays");
-    revalidatePath("/attendance/company");
-    revalidatePath("/attendance");
+    refreshHolidayViews();
     return {
       ok: true,
       id: res.holiday.id,
@@ -182,9 +189,7 @@ export async function updatePublicHolidayAction(
     }
 
     const res = await updatePublicHoliday(actor, parsed.data);
-    revalidatePath("/attendance/holidays");
-    revalidatePath("/attendance/company");
-    revalidatePath("/attendance");
+    refreshHolidayViews();
     return {
       ok: true,
       id: res.holiday.id,
@@ -213,9 +218,7 @@ export async function togglePublicHolidayArchiveAction(
     }
 
     const res = await togglePublicHolidayArchive(actor, parsed.data);
-    revalidatePath("/attendance/holidays");
-    revalidatePath("/attendance/company");
-    revalidatePath("/attendance");
+    refreshHolidayViews();
     return {
       ok: true,
       id: res.holiday.id,

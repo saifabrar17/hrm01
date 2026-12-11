@@ -3,12 +3,22 @@ import { randomUUID } from "node:crypto";
 import {
   EmployeeStatus,
   EmploymentType,
+  LedgerEntryType,
+  LeaveDuration,
+  LeaveRequestStatus,
+  LeaveType,
   Role,
   ShiftType,
 } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { EmailSender } from "@/lib/email";
 import { ConflictError, ForbiddenError } from "@/lib/errors";
+import { serializableTransaction } from "@/lib/transaction";
+import {
+  addDaysToDateString,
+  getDhakaDayOfWeek,
+  toDhakaDateString,
+} from "@/modules/attendance/time";
 import { getTestPrisma } from "@/modules/auth/__tests__/test-db";
 import {
   createDepartment,
@@ -26,6 +36,11 @@ import {
   resendEmployeeSetupLink,
   updateEmployee,
 } from "@/modules/employees/service";
+import {
+  availableLeaveDays,
+  postRequestBalanceMovement,
+} from "@/modules/leave/accounting";
+import { applyLeave } from "@/modules/leave/service";
 
 const prisma = getTestPrisma();
 const runId = randomUUID().slice(0, 8);
@@ -153,6 +168,11 @@ describe("employees write lifecycle integration (Neon test branch)", () => {
     });
     const empIds = allEmps.map((e) => e.id);
     if (empIds.length > 0) {
+      const employeeId = { in: empIds };
+      await prisma.leaveLedgerEntry.deleteMany({ where: { employeeId } });
+      await prisma.leaveRequestSlot.deleteMany({ where: { employeeId } });
+      await prisma.leaveRequest.deleteMany({ where: { employeeId } });
+      await prisma.leaveBalance.deleteMany({ where: { employeeId } });
       await prisma.employee.updateMany({
         where: { id: { in: empIds } },
         data: { managerId: null },
@@ -491,6 +511,12 @@ describe("employees write lifecycle integration (Neon test branch)", () => {
       });
       expect(saved._count.employees).toBe(saved.isActive ? 1 : 0);
     } finally {
+      await prisma.leaveLedgerEntry.deleteMany({
+        where: { employee: { departmentId: department.id } },
+      });
+      await prisma.leaveBalance.deleteMany({
+        where: { employee: { departmentId: department.id } },
+      });
       await prisma.employmentHistory.deleteMany({
         where: { employee: { departmentId: department.id } },
       });
@@ -854,6 +880,132 @@ describe("employees write lifecycle integration (Neon test branch)", () => {
       data: { headEmployeeId: null },
     });
   }, 15000);
+
+  it("grants pro-rata leave, settles requests and balances at exit, and starts the rehire with fresh entitlement", async () => {
+    const year = Number(toDhakaDateString(new Date()).slice(0, 4));
+    const date = (monthDay: string) => new Date(`${year}-${monthDay}`);
+    const job = {
+      departmentId: deptId,
+      designationId: desigId,
+      defaultShiftId: shiftId,
+    };
+    const employee = await createEmployee(
+      hrActor,
+      {
+        ...job,
+        firstName: "Leave",
+        lastName: "Lifecycle",
+        workEmail: `leave.lifecycle.${runId}@test.local`,
+        baseSalary: 50000,
+        currentJoiningDate: date("07-16"),
+        createLogin: true,
+      },
+      prisma,
+      { sender: { sendPasswordResetEmail: vi.fn() } },
+    );
+    const actor: AuthUser = {
+      id: employee.userId!,
+      email: employee.workEmail,
+      employeeId: employee.id,
+      role: Role.EMPLOYEE,
+      departmentId: deptId,
+      managerId: null,
+      headedDepartmentIds: [],
+    };
+    const balances = async () =>
+      new Map(
+        (
+          await prisma.leaveBalance.findMany({
+            where: { employeeId: employee.id, leaveYear: year },
+          })
+        ).map((row) => [row.leaveType, availableLeaveDays(row).toNumber()]),
+      );
+    expect(await balances()).toEqual(
+      new Map([
+        [LeaveType.SICK, 4.5],
+        [LeaveType.CASUAL, 3],
+        [LeaveType.EARNED, 0],
+      ]),
+    );
+
+    async function requestOn(monthDay: string) {
+      let day = `${year}-${monthDay}`;
+      while ([5, 6].includes(getDhakaDayOfWeek(day)))
+        day = addDaysToDateString(day, 1);
+      return applyLeave(
+        actor,
+        {
+          startDate: day,
+          endDate: day,
+          leaveType: LeaveType.SICK,
+          duration: LeaveDuration.FULL_DAY,
+          reason: "Test leave",
+        },
+        prisma,
+        date("08-01"),
+      );
+    }
+    const pending = await requestOn("08-10");
+    const approved = await requestOn("09-10");
+    await serializableTransaction(prisma, async (tx) => {
+      await tx.leaveRequest.update({
+        where: { id: approved.id },
+        data: { status: LeaveRequestStatus.APPROVED },
+      });
+      await postRequestBalanceMovement(
+        tx,
+        approved.id,
+        LedgerEntryType.LEAVE_DEDUCTION,
+        hrActor.id,
+      );
+    });
+    await deactivateEmployee(
+      hrActor,
+      {
+        employeeId: employee.id,
+        exitDate: date("08-25"),
+        exitReason: "Resigned",
+      },
+      prisma,
+    );
+    expect(await balances()).toEqual(
+      new Map([
+        [LeaveType.SICK, 0],
+        [LeaveType.CASUAL, 0],
+        [LeaveType.EARNED, 0],
+      ]),
+    );
+    await expect(
+      prisma.leaveRequest.findUnique({ where: { id: pending.id } }),
+    ).resolves.toMatchObject({ status: LeaveRequestStatus.CANCELLED });
+    await expect(
+      prisma.leaveRequest.findUnique({ where: { id: approved.id } }),
+    ).resolves.toMatchObject({
+      status: LeaveRequestStatus.APPROVED,
+      recalculationRequired: true,
+    });
+    expect(
+      await prisma.leaveRequestSlot.count({
+        where: { requestId: pending.id, releasedAt: null },
+      }),
+    ).toBe(0);
+
+    await reactivateEmployee(
+      hrActor,
+      { ...job, employeeId: employee.id, joiningDate: date("10-16") },
+      prisma,
+      {
+        sender: { sendPasswordResetEmail: vi.fn() },
+      },
+    );
+    expect(await balances()).toEqual(
+      new Map([
+        [LeaveType.SICK, 2],
+        [LeaveType.CASUAL, 1.5],
+        [LeaveType.EARNED, 0],
+      ]),
+    );
+  }, 40000);
 
   it("deactivates employee (revoking sessions & clearing reset tokens), rehires with fresh hash, and resends setup link", async () => {
     const emp = await createEmployee(

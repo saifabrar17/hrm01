@@ -52,6 +52,11 @@ enum LeaveDuration {
   SECOND_HALF
 }
 
+enum LeaveHalfDay {
+  FIRST_HALF
+  SECOND_HALF
+}
+
 enum LeaveRequestStatus {
   PENDING_HR
   PENDING_MANAGER
@@ -74,6 +79,11 @@ enum LedgerEntryType {
   YEAR_END_RESET
   MANUAL_ADJUSTMENT
   LWP_RECORDED
+  OPENING_BALANCE
+  LEAVE_RESERVE
+  LEAVE_RELEASE
+  TENURE_EXPIRY
+  LEAVE_CORRECTION
 }
 
 model User {
@@ -292,6 +302,8 @@ model LeavePolicyConfig {
   earnedMaxCarryForward  Decimal  @default(40.0) @db.Decimal(5, 1)
   compOffValidityDays    Int      @default(15)
   sickProofThresholdDays Int      @default(3)
+  maxBackdatedDays       Int      @default(30)
+  minNoticeDays          Int      @default(0)
   defaultGraceMinutes    Int      @default(15)
   updatedById            String?
   updatedAt              DateTime @updatedAt
@@ -319,19 +331,21 @@ model LeaveBalance {
 }
 
 model LeaveLedgerEntry {
-  id            String          @id @default(cuid())
-  employeeId    String
-  leaveYear     Int
-  leaveType     LeaveType
-  entryType     LedgerEntryType
-  delta         Decimal         @db.Decimal(5, 2)
-  balanceAfter  Decimal         @db.Decimal(5, 2)
-  referenceType String?
-  referenceId   String?
-  expiresAt     DateTime?       @db.Date
-  reason        String?
-  actorId       String?
-  createdAt     DateTime        @default(now())
+  id             String          @id @default(cuid())
+  employeeId     String
+  leaveYear      Int
+  leaveType      LeaveType
+  entryType      LedgerEntryType
+  delta          Decimal         @db.Decimal(6, 2)
+  balanceAfter   Decimal         @db.Decimal(6, 2)
+  requestDays    Decimal?        @db.Decimal(5, 2)
+  referenceType  String?
+  referenceId    String?
+  expiresAt      DateTime?       @db.Date
+  reason         String?
+  openingBalance Json?
+  actorId        String?
+  createdAt      DateTime        @default(now())
 
   employee Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
   actor    User?    @relation("LeaveLedgerActor", fields: [actorId], references: [id], onDelete: Restrict)
@@ -360,20 +374,37 @@ model LeaveRequest {
   managerReviewedAt     DateTime?
   managerComment        String?
   cancelledAt           DateTime?
+  cancellationReason    String?
   recalculationRequired Boolean            @default(false)
   createdAt             DateTime           @default(now())
   updatedAt             DateTime           @updatedAt
 
-  employee         Employee  @relation(fields: [employeeId], references: [id], onDelete: Restrict)
-  assignedApprover Employee? @relation("LeaveAssignedApprover", fields: [assignedApproverId], references: [id], onDelete: Restrict)
-  hrReviewer       User?     @relation("LeaveHrReviewer", fields: [hrReviewerId], references: [id], onDelete: Restrict)
-  managerReviewer  User?     @relation("LeaveManagerReviewer", fields: [managerReviewerId], references: [id], onDelete: Restrict)
+  employee         Employee           @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  assignedApprover Employee?          @relation("LeaveAssignedApprover", fields: [assignedApproverId], references: [id], onDelete: Restrict)
+  hrReviewer       User?              @relation("LeaveHrReviewer", fields: [hrReviewerId], references: [id], onDelete: Restrict)
+  managerReviewer  User?              @relation("LeaveManagerReviewer", fields: [managerReviewerId], references: [id], onDelete: Restrict)
+  slots            LeaveRequestSlot[]
 
+  @@unique([id, employeeId])
   @@index([employeeId, status, startDate, endDate])
   @@index([status, createdAt])
   @@index([assignedApproverId, status])
   @@index([hrReviewerId])
   @@index([managerReviewerId])
+}
+
+model LeaveRequestSlot {
+  id           String       @id @default(cuid())
+  requestId    String
+  employeeId   String
+  date         DateTime     @db.Date
+  half         LeaveHalfDay
+  isWorkingDay Boolean
+  releasedAt   DateTime?
+
+  request LeaveRequest @relation(fields: [requestId, employeeId], references: [id, employeeId], onDelete: Restrict)
+
+  @@index([requestId, date, half])
 }
 
 model AuditLog {

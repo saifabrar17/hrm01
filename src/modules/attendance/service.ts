@@ -1,6 +1,7 @@
 import {
   AttendanceStatus,
   EmployeeStatus,
+  LeaveRequestStatus,
   Prisma,
   PrismaClient,
 } from "@prisma/client";
@@ -57,6 +58,15 @@ import {
   toDhakaTimeString,
   type ShiftTimingInput,
 } from "@/modules/attendance/time";
+import {
+  addAttendanceStatusChange,
+  classifyUnpunchedAttendance,
+  getRemainingShiftWindow,
+  getWorkingLeaveSlots,
+  halvesBy,
+  unpunchedSystemAttendance,
+  updateSystemAttendanceStatuses,
+} from "@/modules/attendance/leave-coverage";
 import { derivePunchCardState } from "@/modules/attendance/punch-state";
 
 export interface ClockOptions {
@@ -214,7 +224,8 @@ export async function checkIn(
     throw new ForbiddenError();
   }
 
-  if (!actor.employeeId) {
+  const { employeeId } = actor;
+  if (!employeeId) {
     throw new ValidationError(
       "Your account is not linked to an employee profile, so web check-in is unavailable.",
     );
@@ -222,134 +233,154 @@ export async function checkIn(
 
   const nowUtc = (options?.now ?? (() => new Date()))();
 
-  const employee = await db.employee.findUnique({
-    where: { id: actor.employeeId },
-    include: { defaultShift: true },
-  });
+  return serializableTransaction(
+    db,
+    async (tx) => {
+      const employee = await tx.employee.findUnique({
+        where: { id: employeeId },
+        include: { defaultShift: true },
+      });
 
-  if (!employee) {
-    throw new ValidationError("Employee profile not found.");
-  }
+      if (!employee) {
+        throw new ValidationError("Employee profile not found.");
+      }
 
-  if (employee.status !== EmployeeStatus.ACTIVE) {
-    throw new ForbiddenError("Inactive employees cannot check in.");
-  }
+      if (employee.status !== EmployeeStatus.ACTIVE) {
+        throw new ForbiddenError("Inactive employees cannot check in.");
+      }
 
-  const shift = employee.defaultShift;
-  const attendanceDateStr = resolveCheckInAttendanceDate(nowUtc, shift);
-  const attendanceDate = parseDateOnlyToUtcMidnight(attendanceDateStr);
+      const shift = employee.defaultShift;
+      const attendanceDateStr = resolveCheckInAttendanceDate(nowUtc, shift);
+      const attendanceDate = parseDateOnlyToUtcMidnight(attendanceDateStr);
 
-  // Determine employment eligibility on attendanceDate from EmploymentHistory
-  const activeTenure = await db.employmentHistory.findFirst({
-    where: {
-      employeeId: employee.id,
-      joiningDate: { lte: attendanceDate },
-      OR: [{ exitDate: null }, { exitDate: { gte: attendanceDate } }],
+      // Determine employment eligibility on attendanceDate from EmploymentHistory
+      const activeTenure = await tx.employmentHistory.findFirst({
+        where: {
+          employeeId: employee.id,
+          joiningDate: { lte: attendanceDate },
+          OR: [{ exitDate: null }, { exitDate: { gte: attendanceDate } }],
+        },
+      });
+
+      if (!activeTenure) {
+        throw new ValidationError(
+          "Cannot check in before your joining date or outside an active employment tenure.",
+        );
+      }
+
+      const holiday = await tx.publicHoliday.findFirst({
+        where: { date: attendanceDate, isActive: true },
+        select: { id: true },
+      });
+
+      const isHoliday = Boolean(holiday);
+      const isWeekend =
+        !isHoliday &&
+        shift.defaultOffDays.includes(getDhakaDayOfWeek(attendanceDateStr));
+
+      const isOffDayOrHoliday = isHoliday || isWeekend;
+      const slots = isOffDayOrHoliday
+        ? []
+        : await getWorkingLeaveSlots(tx, [attendanceDate], [employee.id]);
+      const coverage = new Set(slots.map(({ half }) => half));
+      if (coverage.size === 2)
+        throw new ValidationError("You have approved leave for this shift.");
+      const shiftWindow = getRemainingShiftWindow(
+        attendanceDateStr,
+        shift,
+        coverage,
+      );
+      if (nowUtc.getTime() < shiftWindow.earliestCheckInUtc.getTime()) {
+        throw new ValidationError(
+          `Check-in opens at ${toDhakaTimeString(shiftWindow.earliestCheckInUtc)}`,
+        );
+      }
+      if (
+        coverage.size === 1 &&
+        nowUtc.getTime() >= shiftWindow.endUtc.getTime()
+      ) {
+        throw new ValidationError("The working half of your shift has ended.");
+      }
+
+      const { isLate, lateMinutes } = calculateLateStatusAndMinutes(
+        nowUtc,
+        shiftWindow,
+        isOffDayOrHoliday,
+      );
+
+      const status = isHoliday
+        ? AttendanceStatus.HOLIDAY
+        : isWeekend
+          ? AttendanceStatus.WEEKEND
+          : isLate
+            ? AttendanceStatus.LATE
+            : AttendanceStatus.PRESENT;
+
+      const existing = await tx.attendanceRecord.findUnique({
+        where: {
+          employeeId_attendanceDate: {
+            employeeId: employee.id,
+            attendanceDate,
+          },
+        },
+      });
+
+      if (existing) {
+        if (existing.isOverridden) {
+          throw new ConflictError(
+            "HR has already adjusted this attendance record.",
+          );
+        }
+        if (existing.checkInAt !== null) {
+          throw new ConflictError(
+            "You have already checked in for this shift date.",
+          );
+        }
+
+        const updated = await tx.attendanceRecord.updateMany({
+          where: { id: existing.id, checkInAt: null, isOverridden: false },
+          data: {
+            shiftId: shift.id,
+            checkInAt: nowUtc,
+            status,
+            lateMinutes,
+          },
+        });
+
+        if (updated.count === 0) {
+          throw new ConflictError(
+            "You have already checked in for this shift date.",
+          );
+        }
+
+        return tx.attendanceRecord.findUniqueOrThrow({
+          where: { id: existing.id },
+        });
+      }
+
+      try {
+        return await tx.attendanceRecord.create({
+          data: {
+            employeeId: employee.id,
+            shiftId: shift.id,
+            attendanceDate,
+            checkInAt: nowUtc,
+            status,
+            lateMinutes,
+            workedMinutes: 0,
+          },
+        });
+      } catch (error) {
+        if (isUniqueConstraintError(error)) {
+          throw new ConflictError(
+            "You have already checked in for this shift date.",
+          );
+        }
+        throw error;
+      }
     },
-  });
-
-  if (!activeTenure) {
-    throw new ValidationError(
-      "Cannot check in before your joining date or outside an active employment tenure.",
-    );
-  }
-
-  const shiftWindow = getShiftWindowUtc(attendanceDateStr, shift);
-  if (nowUtc.getTime() < shiftWindow.earliestCheckInUtc.getTime()) {
-    throw new ValidationError(
-      `Check-in opens at ${toDhakaTimeString(shiftWindow.earliestCheckInUtc)}`,
-    );
-  }
-
-  const holiday = await db.publicHoliday.findFirst({
-    where: { date: attendanceDate, isActive: true },
-    select: { id: true },
-  });
-
-  const isHoliday = Boolean(holiday);
-  const isWeekend =
-    !isHoliday &&
-    shift.defaultOffDays.includes(getDhakaDayOfWeek(attendanceDateStr));
-
-  // TODO(leave): check approved LeaveRequest for (employee.id, attendanceDate) -> ON_LEAVE
-
-  const isOffDayOrHoliday = isHoliday || isWeekend;
-  const { isLate, lateMinutes } = calculateLateStatusAndMinutes(
-    nowUtc,
-    shiftWindow,
-    isOffDayOrHoliday,
+    { timeout: 15_000 },
   );
-
-  const status = isHoliday
-    ? AttendanceStatus.HOLIDAY
-    : isWeekend
-      ? AttendanceStatus.WEEKEND
-      : isLate
-        ? AttendanceStatus.LATE
-        : AttendanceStatus.PRESENT;
-
-  const existing = await db.attendanceRecord.findUnique({
-    where: {
-      employeeId_attendanceDate: {
-        employeeId: employee.id,
-        attendanceDate,
-      },
-    },
-  });
-
-  if (existing) {
-    if (existing.isOverridden) {
-      throw new ConflictError(
-        "HR has already adjusted this attendance record.",
-      );
-    }
-    if (existing.checkInAt !== null) {
-      throw new ConflictError(
-        "You have already checked in for this shift date.",
-      );
-    }
-
-    const updated = await db.attendanceRecord.updateMany({
-      where: { id: existing.id, checkInAt: null, isOverridden: false },
-      data: {
-        shiftId: shift.id,
-        checkInAt: nowUtc,
-        status,
-        lateMinutes,
-      },
-    });
-
-    if (updated.count === 0) {
-      throw new ConflictError(
-        "You have already checked in for this shift date.",
-      );
-    }
-
-    return db.attendanceRecord.findUniqueOrThrow({
-      where: { id: existing.id },
-    });
-  }
-
-  try {
-    return await db.attendanceRecord.create({
-      data: {
-        employeeId: employee.id,
-        shiftId: shift.id,
-        attendanceDate,
-        checkInAt: nowUtc,
-        status,
-        lateMinutes,
-        workedMinutes: 0,
-      },
-    });
-  } catch (error) {
-    if (isUniqueConstraintError(error)) {
-      throw new ConflictError(
-        "You have already checked in for this shift date.",
-      );
-    }
-    throw error;
-  }
 }
 
 /**
@@ -365,7 +396,8 @@ export async function checkOut(
     throw new ForbiddenError();
   }
 
-  if (!actor.employeeId) {
+  const { employeeId } = actor;
+  if (!employeeId) {
     throw new ValidationError(
       "Your account is not linked to an employee profile, so web check-out is unavailable.",
     );
@@ -373,85 +405,133 @@ export async function checkOut(
 
   const nowUtc = (options?.now ?? (() => new Date()))();
 
-  const employee = await db.employee.findUnique({
-    where: { id: actor.employeeId },
-    select: { id: true, status: true },
-  });
+  return serializableTransaction(
+    db,
+    async (tx) => {
+      const employee = await tx.employee.findUnique({
+        where: { id: employeeId },
+        select: { id: true, status: true },
+      });
 
-  if (!employee) {
-    throw new ValidationError("Employee profile not found.");
-  }
+      if (!employee) {
+        throw new ValidationError("Employee profile not found.");
+      }
 
-  if (employee.status !== EmployeeStatus.ACTIVE) {
-    throw new ForbiddenError("Inactive employees cannot check out.");
-  }
+      if (employee.status !== EmployeeStatus.ACTIVE) {
+        throw new ForbiddenError("Inactive employees cannot check out.");
+      }
 
-  const lookbackStart = new Date(
-    nowUtc.getTime() - OPEN_RECORD_LOOKBACK_HOURS * MS_PER_HOUR,
+      const lookbackStart = new Date(
+        nowUtc.getTime() - OPEN_RECORD_LOOKBACK_HOURS * MS_PER_HOUR,
+      );
+
+      const openRecord = await tx.attendanceRecord.findFirst({
+        where: {
+          employeeId: employee.id,
+          checkOutAt: null,
+          checkInAt: {
+            not: null,
+            gte: lookbackStart,
+            lte: nowUtc,
+          },
+        },
+        include: { shift: true },
+        orderBy: { checkInAt: "desc" },
+      });
+
+      if (!openRecord || !openRecord.checkInAt) {
+        throw new ValidationError("You must check in before checking out.");
+      }
+      if (openRecord.isOverridden) {
+        throw new ConflictError(
+          "HR has already adjusted this attendance record.",
+        );
+      }
+
+      if (
+        nowUtc.getTime() - openRecord.checkInAt.getTime() <
+        MIN_CHECKOUT_MINUTES * MS_PER_MINUTE
+      ) {
+        throw new ValidationError(
+          `You can check out at least ${MIN_CHECKOUT_MINUTES} minutes after checking in.`,
+        );
+      }
+
+      const workedMinutes = calculateWorkedMinutes(
+        openRecord.checkInAt,
+        nowUtc,
+      );
+      const offDay =
+        openRecord.status === AttendanceStatus.HOLIDAY ||
+        openRecord.status === AttendanceStatus.WEEKEND;
+      const slots = offDay
+        ? []
+        : await getWorkingLeaveSlots(
+            tx,
+            [openRecord.attendanceDate],
+            [employee.id],
+          );
+      const coverage = new Set(slots.map(({ half }) => half));
+      const halfDay = coverage.size === 1;
+      const window = halfDay
+        ? getRemainingShiftWindow(
+            toDhakaDateString(openRecord.attendanceDate),
+            openRecord.shift,
+            coverage,
+          )
+        : null;
+      const late = window
+        ? calculateLateStatusAndMinutes(openRecord.checkInAt, window, false)
+        : null;
+      const isLate =
+        late?.isLate ??
+        (openRecord.status === AttendanceStatus.LATE ||
+          openRecord.lateMinutes > 0);
+      const workedForStatus = window
+        ? calculateWorkedMinutes(
+            new Date(
+              Math.max(
+                openRecord.checkInAt.getTime(),
+                window.startUtc.getTime(),
+              ),
+            ),
+            new Date(Math.min(nowUtc.getTime(), window.endUtc.getTime())),
+          )
+        : workedMinutes;
+
+      const nextStatus = deriveCheckOutStatus({
+        currentStatus: openRecord.status,
+        isLate,
+        workedMinutes: workedForStatus,
+        shiftDurationMinutes:
+          window?.durationMinutes ?? openRecord.shift.durationMinutes,
+      });
+
+      const updated = await tx.attendanceRecord.updateMany({
+        where: {
+          id: openRecord.id,
+          checkInAt: openRecord.checkInAt,
+          checkOutAt: null,
+          isOverridden: false,
+        },
+        data: {
+          checkOutAt: nowUtc,
+          workedMinutes,
+          ...(late ? { lateMinutes: late.lateMinutes } : {}),
+          status: nextStatus,
+        },
+      });
+
+      if (updated.count === 0) {
+        throw new ConflictError("You have already checked out for this shift.");
+      }
+
+      return tx.attendanceRecord.findUniqueOrThrow({
+        where: { id: openRecord.id },
+      });
+    },
+    { timeout: 15_000 },
   );
-
-  const openRecord = await db.attendanceRecord.findFirst({
-    where: {
-      employeeId: employee.id,
-      checkOutAt: null,
-      checkInAt: {
-        not: null,
-        gte: lookbackStart,
-        lte: nowUtc,
-      },
-    },
-    include: { shift: true },
-    orderBy: { checkInAt: "desc" },
-  });
-
-  if (!openRecord || !openRecord.checkInAt) {
-    throw new ValidationError("You must check in before checking out.");
-  }
-  if (openRecord.isOverridden) {
-    throw new ConflictError("HR has already adjusted this attendance record.");
-  }
-
-  if (
-    nowUtc.getTime() - openRecord.checkInAt.getTime() <
-    MIN_CHECKOUT_MINUTES * MS_PER_MINUTE
-  ) {
-    throw new ValidationError(
-      `You can check out at least ${MIN_CHECKOUT_MINUTES} minutes after checking in.`,
-    );
-  }
-
-  const workedMinutes = calculateWorkedMinutes(openRecord.checkInAt, nowUtc);
-  const isLate =
-    openRecord.status === AttendanceStatus.LATE || openRecord.lateMinutes > 0;
-
-  const nextStatus = deriveCheckOutStatus({
-    currentStatus: openRecord.status,
-    isLate,
-    workedMinutes,
-    shiftDurationMinutes: openRecord.shift.durationMinutes,
-  });
-
-  const updated = await db.attendanceRecord.updateMany({
-    where: {
-      id: openRecord.id,
-      checkInAt: openRecord.checkInAt,
-      checkOutAt: null,
-      isOverridden: false,
-    },
-    data: {
-      checkOutAt: nowUtc,
-      workedMinutes,
-      status: nextStatus,
-    },
-  });
-
-  if (updated.count === 0) {
-    throw new ConflictError("You have already checked out for this shift.");
-  }
-
-  return db.attendanceRecord.findUniqueOrThrow({
-    where: { id: openRecord.id },
-  });
 }
 
 async function finalizeSingleDayTx(
@@ -507,44 +587,60 @@ async function finalizeSingleDayTx(
     return { date: targetDateStr, createdCount: 0 };
   }
 
-  const existingRecords = await tx.attendanceRecord.findMany({
-    where: {
-      attendanceDate: targetDate,
-      employeeId: { in: Array.from(eligibleByEmployee.keys()) },
-    },
-    select: { employeeId: true },
-  });
-  const existingEmployeeIds = new Set(existingRecords.map((r) => r.employeeId));
-
-  const holiday = await tx.publicHoliday.findFirst({
-    where: { date: targetDate, isActive: true },
-    select: { id: true },
-  });
-  const isHoliday = Boolean(holiday);
-  const dayOfWeek = getDhakaDayOfWeek(targetDateStr);
-
+  const employeeIds = [...eligibleByEmployee.keys()];
+  const [existingRecords, holiday, slots] = await Promise.all([
+    tx.attendanceRecord.findMany({
+      where: { attendanceDate: targetDate, employeeId: { in: employeeIds } },
+      select: {
+        id: true,
+        employeeId: true,
+        status: true,
+        checkInAt: true,
+        checkOutAt: true,
+        isOverridden: true,
+        shift: { select: { defaultOffDays: true } },
+      },
+    }),
+    tx.publicHoliday.findFirst({
+      where: { date: targetDate, isActive: true },
+      select: { id: true },
+    }),
+    getWorkingLeaveSlots(tx, [targetDate], employeeIds),
+  ]);
+  const existingByEmployee = new Map(
+    existingRecords.map((row) => [row.employeeId, row]),
+  );
+  const coverage = halvesBy(slots, ({ employeeId }) => employeeId);
+  const weekday = getDhakaDayOfWeek(targetDateStr);
+  const changes = new Map<AttendanceStatus, string[]>();
   const rowsToCreate: Prisma.AttendanceRecordCreateManyInput[] = [];
-  for (const [employeeId, info] of eligibleByEmployee.entries()) {
-    if (existingEmployeeIds.has(employeeId)) {
-      continue;
+  for (const [employeeId, info] of eligibleByEmployee) {
+    const existing = existingByEmployee.get(employeeId);
+    const status = classifyUnpunchedAttendance(
+      Boolean(holiday),
+      existing?.shift.defaultOffDays ?? info.defaultOffDays,
+      weekday,
+      coverage.get(employeeId),
+    );
+    if (!existing) {
+      rowsToCreate.push({
+        employeeId,
+        shiftId: info.defaultShiftId,
+        attendanceDate: targetDate,
+        status,
+      });
+    } else if (
+      !existing.checkInAt &&
+      !existing.checkOutAt &&
+      !existing.isOverridden &&
+      status !== existing.status &&
+      (status === AttendanceStatus.ON_LEAVE ||
+        existing.status === AttendanceStatus.ON_LEAVE)
+    ) {
+      addAttendanceStatusChange(changes, status, existing.id);
     }
-
-    // TODO(leave): check approved LeaveRequest for (employeeId, targetDate) -> ON_LEAVE
-    const status = isHoliday
-      ? AttendanceStatus.HOLIDAY
-      : info.defaultOffDays.includes(dayOfWeek)
-        ? AttendanceStatus.WEEKEND
-        : AttendanceStatus.ABSENT;
-
-    rowsToCreate.push({
-      employeeId,
-      shiftId: info.defaultShiftId,
-      attendanceDate: targetDate,
-      status,
-      lateMinutes: 0,
-      workedMinutes: 0,
-    });
   }
+  await updateSystemAttendanceStatuses(tx, changes);
 
   const created =
     rowsToCreate.length > 0
@@ -595,8 +691,10 @@ export async function finalizeAttendanceDay(
     throw new ValidationError("Cannot finalize today or a future date.");
   }
 
-  return db.$transaction((tx) =>
-    finalizeSingleDayTx(tx, targetDateStr, actor.id),
+  return serializableTransaction(
+    db,
+    (tx) => finalizeSingleDayTx(tx, targetDateStr, actor.id),
+    { timeout: 15_000 },
   );
 }
 
@@ -634,24 +732,28 @@ export async function finalizeAttendanceRange(
     );
   }
 
-  return db.$transaction(async (tx) => {
-    const days: Array<{ date: string; createdCount: number }> = [];
-    let totalCreatedCount = 0;
+  return serializableTransaction(
+    db,
+    async (tx) => {
+      const days: Array<{ date: string; createdCount: number }> = [];
+      let totalCreatedCount = 0;
 
-    for (let offset = 0; offset < totalDays; offset += 1) {
-      const dateStr = addDaysToDateString(fromDate, offset);
-      const res = await finalizeSingleDayTx(tx, dateStr, actor.id);
-      days.push(res);
-      totalCreatedCount += res.createdCount;
-    }
+      for (let offset = 0; offset < totalDays; offset += 1) {
+        const dateStr = addDaysToDateString(fromDate, offset);
+        const res = await finalizeSingleDayTx(tx, dateStr, actor.id);
+        days.push(res);
+        totalCreatedCount += res.createdCount;
+      }
 
-    return {
-      fromDate,
-      toDate,
-      totalCreatedCount,
-      days,
-    };
-  });
+      return {
+        fromDate,
+        toDate,
+        totalCreatedCount,
+        days,
+      };
+    },
+    { timeout: 60_000 },
+  );
 }
 
 /**
@@ -828,8 +930,7 @@ async function recomputeSystemRowsForDate(
   const systemRows = await tx.attendanceRecord.findMany({
     where: {
       attendanceDate: targetDate,
-      isOverridden: false,
-      checkInAt: null,
+      ...unpunchedSystemAttendance,
     },
     select: {
       id: true,
@@ -843,42 +944,49 @@ async function recomputeSystemRowsForDate(
     },
   });
 
-  const idsByNextStatus = new Map<AttendanceStatus, string[]>();
-  let recomputedCount = 0;
-
+  if (!systemRows.length) return 0;
+  const slots = await getWorkingLeaveSlots(
+    tx,
+    [targetDate],
+    systemRows.map(({ employeeId }) => employeeId),
+  );
+  const coverage = halvesBy(slots, ({ employeeId }) => employeeId);
+  const changes = new Map<AttendanceStatus, string[]>();
   for (const row of systemRows) {
-    // TODO(leave): preserve ON_LEAVE if an approved LeaveRequest exists for (row.employeeId, targetDate)
-    if (row.status === AttendanceStatus.ON_LEAVE) {
-      continue;
-    }
-
-    const nextStatus = hasActiveHoliday
-      ? AttendanceStatus.HOLIDAY
-      : row.shift.defaultOffDays.includes(dayOfWeek)
-        ? AttendanceStatus.WEEKEND
-        : AttendanceStatus.ABSENT;
-
-    if (row.status !== nextStatus) {
-      const ids = idsByNextStatus.get(nextStatus) ?? [];
-      ids.push(row.id);
-      idsByNextStatus.set(nextStatus, ids);
-    }
+    const status = classifyUnpunchedAttendance(
+      hasActiveHoliday,
+      row.shift.defaultOffDays,
+      dayOfWeek,
+      coverage.get(row.employeeId),
+    );
+    if (row.status !== status)
+      addAttendanceStatusChange(changes, status, row.id);
   }
+  return updateSystemAttendanceStatuses(tx, changes);
+}
 
-  for (const [status, ids] of idsByNextStatus.entries()) {
-    const updated = await tx.attendanceRecord.updateMany({
-      where: {
-        id: { in: ids },
-        isOverridden: false,
-        checkInAt: null,
-        status: { not: AttendanceStatus.ON_LEAVE },
+async function flagLeaveForHolidayDates(
+  tx: Prisma.TransactionClient,
+  dates: Date[],
+) {
+  const flagged = await tx.leaveRequest.updateMany({
+    where: {
+      status: {
+        in: [
+          LeaveRequestStatus.PENDING_HR,
+          LeaveRequestStatus.PENDING_MANAGER,
+          LeaveRequestStatus.APPROVED,
+        ],
       },
-      data: { status },
-    });
-    recomputedCount += updated.count;
-  }
-
-  return recomputedCount;
+      recalculationRequired: false,
+      OR: dates.map((date) => ({
+        startDate: { lte: date },
+        endDate: { gte: date },
+      })),
+    },
+    data: { recalculationRequired: true },
+  });
+  return flagged.count;
 }
 
 export async function listPublicHolidays(
@@ -919,7 +1027,7 @@ export async function createPublicHoliday(
   const year = dateUtc.getUTCFullYear();
 
   try {
-    return await db.$transaction(async (tx) => {
+    return await serializableTransaction(db, async (tx) => {
       const created = await tx.publicHoliday.create({
         data: {
           name: input.name,
@@ -932,6 +1040,9 @@ export async function createPublicHoliday(
       });
 
       const recomputedCount = await recomputeSystemRowsForDate(tx, input.date);
+      const flaggedLeaveRequests = await flagLeaveForHolidayDates(tx, [
+        dateUtc,
+      ]);
       if (options?.beforeCommitHookForTest) {
         await options.beforeCommitHookForTest();
       }
@@ -947,6 +1058,7 @@ export async function createPublicHoliday(
             date: input.date,
             isLunar: created.isLunar,
             recomputedCount,
+            flaggedLeaveRequests,
           },
         },
         tx,
@@ -976,7 +1088,7 @@ export async function updatePublicHoliday(
   const year = newDateUtc.getUTCFullYear();
 
   try {
-    return await db.$transaction(async (tx) => {
+    return await serializableTransaction(db, async (tx) => {
       const existing = await tx.publicHoliday.findUnique({
         where: { id: input.id },
       });
@@ -1002,6 +1114,11 @@ export async function updatePublicHoliday(
         recomputedCount += await recomputeSystemRowsForDate(tx, oldDateStr);
       }
 
+      const flaggedLeaveRequests =
+        existing.isActive && oldDateStr !== input.date
+          ? await flagLeaveForHolidayDates(tx, [existing.date, newDateUtc])
+          : 0;
+
       await writeAuditLog(
         {
           actorId: actor.id,
@@ -1018,6 +1135,7 @@ export async function updatePublicHoliday(
             date: input.date,
             isLunar: updated.isLunar,
             recomputedCount,
+            flaggedLeaveRequests,
           },
         },
         tx,
@@ -1044,7 +1162,7 @@ export async function togglePublicHolidayArchive(
 
   const input = togglePublicHolidayArchiveSchema.parse(rawInput);
 
-  return db.$transaction(async (tx) => {
+  return serializableTransaction(db, async (tx) => {
     const existing = await tx.publicHoliday.findUnique({
       where: { id: input.id },
     });
@@ -1060,6 +1178,11 @@ export async function togglePublicHolidayArchive(
     const dateStr = toDhakaDateString(updated.date);
     const recomputedCount = await recomputeSystemRowsForDate(tx, dateStr);
 
+    const flaggedLeaveRequests =
+      existing.isActive !== updated.isActive
+        ? await flagLeaveForHolidayDates(tx, [updated.date])
+        : 0;
+
     await writeAuditLog(
       {
         actorId: actor.id,
@@ -1069,7 +1192,11 @@ export async function togglePublicHolidayArchive(
         entityType: "PublicHoliday",
         entityId: updated.id,
         beforeJson: { isActive: existing.isActive },
-        afterJson: { isActive: updated.isActive, recomputedCount },
+        afterJson: {
+          isActive: updated.isActive,
+          recomputedCount,
+          flaggedLeaveRequests,
+        },
       },
       tx,
     );

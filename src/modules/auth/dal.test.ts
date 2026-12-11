@@ -8,6 +8,8 @@ const mockCookieSet = vi.fn();
 const mockCookieDelete = vi.fn();
 const mockValidateSession = vi.fn();
 
+vi.mock("next/cache", () => ({ io: vi.fn(async () => {}) }));
+
 vi.mock("react", async () => {
   const actual = await vi.importActual<typeof import("react")>("react");
   return {

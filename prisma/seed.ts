@@ -5,11 +5,15 @@ import {
   EmployeeStatus,
   EmploymentType,
   LeaveType,
+  Prisma,
   PrismaClient,
   Role,
   ShiftType,
 } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { toDhakaDateString } from "../src/modules/attendance/time";
+import { recordOpeningBalance } from "../src/modules/leave/accounting";
+import { proRataLeaveQuota } from "../src/modules/leave/entitlements";
 
 const BCRYPT_ROUNDS = 12;
 
@@ -23,29 +27,6 @@ function requireEnv(name: string): string {
 
 function utcDate(year: number, month: number, day: number): Date {
   return new Date(Date.UTC(year, month - 1, day));
-}
-
-function roundToHalf(value: number): number {
-  return Math.round(value * 2) / 2;
-}
-
-function computeProRataQuota(joiningDate: Date, annualQuota: number): number {
-  const joiningYear = joiningDate.getUTCFullYear();
-  const currentYear = new Date().getUTCFullYear();
-  if (joiningYear < currentYear) {
-    return annualQuota;
-  }
-  if (joiningYear > currentYear) {
-    return 0;
-  }
-
-  const monthIndex = joiningDate.getUTCMonth(); // 0-11
-  const day = joiningDate.getUTCDate(); // 1-31
-  const fullMonthsAfterJoin = 11 - monthIndex;
-  const joinMonthWeight = day <= 15 ? 1.0 : 0.5;
-  const remainingMonths = fullMonthsAfterJoin + joinMonthWeight;
-
-  return roundToHalf((remainingMonths / 12) * annualQuota);
 }
 
 const DEPARTMENTS = [
@@ -212,7 +193,7 @@ async function main(): Promise<void> {
     }
 
     // 5. Seed LeavePolicyConfig for 2027 (and current year if different)
-    const currentYear = new Date().getUTCFullYear();
+    const currentYear = Number(toDhakaDateString(new Date()).slice(0, 4));
     const policyYears = Array.from(new Set([2027, currentYear]));
     for (const leaveYear of policyYears) {
       await prisma.leavePolicyConfig.upsert({
@@ -398,13 +379,24 @@ async function main(): Promise<void> {
     }
 
     // 9. Seed LeaveBalance rows for the current leave year for each employee
+    const currentPolicy = await prisma.leavePolicyConfig.findUniqueOrThrow({
+      where: { leaveYear: currentYear },
+    });
     for (const emp of seededEmployees) {
-      const sickEntitled = computeProRataQuota(emp.joiningDate, 10);
-      const casualEntitled = computeProRataQuota(emp.joiningDate, 7);
+      const sickEntitled = proRataLeaveQuota(
+        emp.joiningDate,
+        currentYear,
+        currentPolicy.sickAnnualQuota,
+      );
+      const casualEntitled = proRataLeaveQuota(
+        emp.joiningDate,
+        currentYear,
+        currentPolicy.casualAnnualQuota,
+      );
 
       const balances: Array<{
         leaveType: LeaveType;
-        entitled: number;
+        entitled: number | Prisma.Decimal;
       }> = [
         { leaveType: LeaveType.SICK, entitled: sickEntitled },
         { leaveType: LeaveType.CASUAL, entitled: casualEntitled },
@@ -413,21 +405,24 @@ async function main(): Promise<void> {
       ];
 
       for (const bal of balances) {
-        await prisma.leaveBalance.upsert({
-          where: {
-            employeeId_leaveYear_leaveType: {
+        await prisma.$transaction(async (tx) => {
+          const balance = await tx.leaveBalance.upsert({
+            where: {
+              employeeId_leaveYear_leaveType: {
+                employeeId: emp.id,
+                leaveYear: currentYear,
+                leaveType: bal.leaveType,
+              },
+            },
+            update: {},
+            create: {
               employeeId: emp.id,
               leaveYear: currentYear,
               leaveType: bal.leaveType,
+              entitled: bal.entitled,
             },
-          },
-          update: {},
-          create: {
-            employeeId: emp.id,
-            leaveYear: currentYear,
-            leaveType: bal.leaveType,
-            entitled: bal.entitled,
-          },
+          });
+          await recordOpeningBalance(tx, balance);
         });
       }
     }
