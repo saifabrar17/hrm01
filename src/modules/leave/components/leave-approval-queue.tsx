@@ -1,7 +1,7 @@
 import { LeaveRequestStatus, LeaveType } from "@prisma/client";
 import { io } from "next/cache";
 import Link from "next/link";
-import { Badge } from "@/components/ui/badge";
+import { StatusBadge, leaveStatusTone } from "@/components/ui/status-badge";
 import {
   Card,
   CardContent,
@@ -55,7 +55,7 @@ function RequestSummary({ request }: { request: Assignment }) {
         {start === end ? start : `${start} – ${end}`}
       </p>
       {request.recalculationRequired && (
-        <Badge variant="outline">Needs recalculation</Badge>
+        <StatusBadge tone="warning">Needs recalculation</StatusBadge>
       )}
     </CardHeader>
   );
@@ -190,9 +190,9 @@ export async function LeaveApprovalQueue({
             <Card key={request.id}>
               <RequestSummary request={request} />
               <CardContent className="space-y-3">
-                <Badge variant="secondary">
+                <StatusBadge tone={leaveStatusTone[request.status]}>
                   {leaveStatusLabels[request.status]}
-                </Badge>
+                </StatusBadge>
                 {canCancel && (
                   <LeaveCancellationForm
                     requestId={request.id}

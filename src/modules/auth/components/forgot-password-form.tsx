@@ -48,7 +48,7 @@ export function ForgotPasswordForm() {
           {state.success ? (
             <div
               role="status"
-              className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-300"
+              className="border-success bg-success-surface text-success rounded-md border px-3 py-2 text-sm"
             >
               {state.success}
             </div>

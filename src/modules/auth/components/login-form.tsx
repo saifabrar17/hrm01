@@ -26,7 +26,11 @@ export function LoginForm({ nextPath }: { nextPath?: string }) {
   return (
     <Card className="w-full max-w-md">
       <CardHeader>
-        <CardTitle>Sign in to HRM</CardTitle>
+        <CardTitle>
+          <h1 className="text-2xl font-semibold tracking-tight">
+            Sign in to HRM
+          </h1>
+        </CardTitle>
         <CardDescription>
           Enter your work email and password to continue.
         </CardDescription>
@@ -63,7 +67,7 @@ export function LoginForm({ nextPath }: { nextPath?: string }) {
               <Label htmlFor="password">Password</Label>
               <Link
                 href="/forgot-password"
-                className="text-muted-foreground hover:text-foreground text-xs underline"
+                className="text-accent-text text-xs underline underline-offset-4"
               >
                 Forgot password?
               </Link>

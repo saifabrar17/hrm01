@@ -1,6 +1,8 @@
 import { notFound } from "next/navigation";
-import { AttendanceStatus } from "@prisma/client";
-import { Badge } from "@/components/ui/badge";
+import {
+  StatusBadge,
+  attendanceStatusTone,
+} from "@/components/ui/status-badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -28,22 +30,6 @@ export const instant = false;
 
 function strParam(value: string | string[] | undefined): string | undefined {
   return typeof value === "string" ? value : undefined;
-}
-
-function statusBadgeVariant(
-  status: AttendanceStatus,
-): "default" | "secondary" | "destructive" | "outline" {
-  switch (status) {
-    case AttendanceStatus.PRESENT:
-      return "default";
-    case AttendanceStatus.LATE:
-    case AttendanceStatus.HALF_DAY:
-      return "secondary";
-    case AttendanceStatus.ABSENT:
-      return "destructive";
-    default:
-      return "outline";
-  }
 }
 
 function formatWorked(minutes: number): string {
@@ -88,7 +74,7 @@ export default async function TeamAttendancePage({
   }
 
   return (
-    <main className="space-y-6">
+    <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">
@@ -219,9 +205,9 @@ export default async function TeamAttendancePage({
                     </TableCell>
                     <TableCell>{record.shift.name}</TableCell>
                     <TableCell>
-                      <Badge variant={statusBadgeVariant(record.status)}>
+                      <StatusBadge tone={attendanceStatusTone[record.status]}>
                         {record.status}
-                      </Badge>
+                      </StatusBadge>
                     </TableCell>
                     <TableCell>
                       {record.checkInAt
@@ -240,10 +226,12 @@ export default async function TeamAttendancePage({
                     <TableCell>
                       <div className="flex flex-wrap gap-1">
                         {record.isIncomplete ? (
-                          <Badge variant="destructive">Missing Check-out</Badge>
+                          <StatusBadge tone="warning">
+                            Missing Check-out
+                          </StatusBadge>
                         ) : null}
                         {record.isOverridden ? (
-                          <Badge variant="secondary">Overridden</Badge>
+                          <StatusBadge tone="info">Overridden</StatusBadge>
                         ) : null}
                       </div>
                     </TableCell>
@@ -254,6 +242,6 @@ export default async function TeamAttendancePage({
           </Table>
         </div>
       </div>
-    </main>
+    </div>
   );
 }

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Role } from "@prisma/client";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   Table,
@@ -87,7 +87,7 @@ export default async function EmployeesPage({
         {canWrite ? (
           <Link
             href="/employees/new"
-            className="bg-primary text-primary-foreground hover:bg-primary/90 inline-flex h-9 items-center rounded-md px-4 text-sm font-medium"
+            className={buttonVariants({ size: "lg" })}
           >
             New Employee
           </Link>
@@ -204,7 +204,7 @@ export default async function EmployeesPage({
       </form>
 
       <div className="rounded-md border">
-        <Table>
+        <Table aria-label="Employees">
           <TableHeader>
             <TableRow>
               <TableHead>Code</TableHead>
@@ -243,13 +243,11 @@ export default async function EmployeesPage({
                   <TableCell>{emp.department.name}</TableCell>
                   <TableCell>{emp.designation.title}</TableCell>
                   <TableCell>
-                    <Badge
-                      variant={
-                        emp.status === "ACTIVE" ? "default" : "secondary"
-                      }
+                    <StatusBadge
+                      tone={emp.status === "ACTIVE" ? "success" : "info"}
                     >
                       {emp.status}
-                    </Badge>
+                    </StatusBadge>
                   </TableCell>
                 </TableRow>
               ))

@@ -8,10 +8,15 @@ import {
   ClipboardCheck,
   Clock,
   LayoutDashboard,
+  Palette,
   Users,
   UsersRound,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  WorkspaceLink,
+  WorkspaceMenu,
+} from "@/components/workspace-navigation";
 import { logoutAction } from "@/modules/auth/actions";
 import { requirePageUser } from "@/modules/auth/dal";
 import { hasPermission } from "@/modules/auth/permissions";
@@ -98,55 +103,80 @@ export default async function ProtectedLayout({
   ].filter((item) => item.visible);
 
   return (
-    <div className="flex min-h-screen flex-col md:flex-row">
-      <aside className="bg-muted/30 flex w-full flex-col justify-between border-b p-4 md:w-64 md:border-r md:border-b-0">
-        <div className="space-y-6">
-          <div className="px-2">
-            <Link
-              href="/dashboard"
-              className="text-lg font-semibold tracking-tight"
-            >
-              HRM Portal
-            </Link>
-            <p className="text-muted-foreground text-xs">{user.role}</p>
-          </div>
-
-          <nav aria-label="Main navigation" className="space-y-1">
+    <div className="min-h-screen md:grid md:grid-cols-[15rem_minmax(0,1fr)] lg:grid-cols-[16rem_minmax(0,1fr)]">
+      <a
+        href="#main-content"
+        className="bg-card text-accent-text sr-only z-50 rounded-lg px-4 py-2 font-semibold focus:not-sr-only focus:absolute focus:top-2 focus:left-2"
+      >
+        Skip to content
+      </a>
+      <aside className="bg-sidebar text-sidebar-foreground border-sidebar-border relative border-b p-4 md:sticky md:top-0 md:h-dvh md:self-start md:overflow-y-auto md:border-r md:border-b-0">
+        <Link
+          href="/dashboard"
+          className="mr-14 flex min-h-10 items-center gap-3 rounded-lg md:mr-0"
+        >
+          <span className="bg-sidebar-primary text-sidebar-primary-foreground border-input grid size-10 shrink-0 place-items-center rounded-lg border">
+            <Building2 className="size-5" aria-hidden="true" />
+          </span>
+          <span className="text-base font-semibold tracking-tight">
+            HRM Portal
+          </span>
+        </Link>
+        <WorkspaceMenu>
+          <nav aria-label="Main navigation" className="mt-6 space-y-1">
             {navItems.map((item) => {
               const Icon = item.icon;
               return (
-                <Link
+                <WorkspaceLink
                   key={item.href}
                   href={item.href}
                   prefetch={item.prefetch}
-                  className="text-muted-foreground hover:bg-muted hover:text-foreground flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors"
                 >
-                  <Icon className="h-4 w-4" />
+                  <Icon className="size-4 shrink-0" aria-hidden="true" />
                   {item.label}
-                </Link>
+                </WorkspaceLink>
               );
             })}
           </nav>
-        </div>
-
-        <div className="mt-6 space-y-3 border-t pt-4">
-          <div className="px-2">
-            <p className="truncate text-xs font-medium">{user.email}</p>
+          <nav
+            aria-label="Settings"
+            className="border-sidebar-border mt-5 space-y-1 border-t pt-4"
+          >
+            <p className="text-muted-foreground px-3 pb-1 text-xs font-semibold">
+              Settings
+            </p>
+            <WorkspaceLink href="/settings/appearance">
+              <Palette className="size-4 shrink-0" aria-hidden="true" />
+              Theme / Appearance
+            </WorkspaceLink>
+          </nav>
+          <div className="border-sidebar-border mt-5 space-y-3 border-t pt-4">
+            <div className="px-2">
+              <p className="truncate text-sm font-medium">{user.email}</p>
+              <p className="text-muted-foreground text-xs">
+                {user.role.replaceAll("_", " ")}
+              </p>
+            </div>
+            <form action={logoutAction}>
+              <Button
+                type="submit"
+                variant="outline"
+                size="default"
+                className="w-full"
+              >
+                Sign out
+              </Button>
+            </form>
           </div>
-          <form action={logoutAction}>
-            <Button
-              type="submit"
-              variant="outline"
-              size="sm"
-              className="w-full"
-            >
-              Sign out
-            </Button>
-          </form>
-        </div>
+        </WorkspaceMenu>
       </aside>
-
-      <div className="flex-1 p-6">{children}</div>
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="min-w-0 p-4 focus:outline-none md:p-6 lg:p-8"
+      >
+        {children}
+      </main>
     </div>
   );
 }

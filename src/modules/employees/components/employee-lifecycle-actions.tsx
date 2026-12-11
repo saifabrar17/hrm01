@@ -403,7 +403,7 @@ export function EmployeeLifecycleActions({
           className={
             feedback.type === "error"
               ? "border-destructive/50 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-sm"
-              : "rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-300"
+              : "border-success bg-success-surface text-success rounded-md border px-3 py-2 text-sm"
           }
         >
           {feedback.message}

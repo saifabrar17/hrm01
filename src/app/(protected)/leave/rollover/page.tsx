@@ -49,7 +49,7 @@ export default async function LeaveRolloverPage({
   const preview = await previewLeaveRollover(actor, year, undefined, now);
 
   return (
-    <main className="max-w-6xl space-y-5">
+    <div className="max-w-6xl space-y-5">
       <Link href="/leave/approvals/hr" className="text-sm underline">
         HR Leave Reviews
       </Link>
@@ -136,6 +136,6 @@ export default async function LeaveRolloverPage({
           )}
         </>
       )}
-    </main>
+    </div>
   );
 }

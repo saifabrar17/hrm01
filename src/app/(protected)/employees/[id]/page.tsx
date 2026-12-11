@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Badge } from "@/components/ui/badge";
+import { StatusBadge } from "@/components/ui/status-badge";
 import {
   Card,
   CardContent,
@@ -87,9 +87,9 @@ export default async function EmployeeProfilePage({
             {emp.employeeCode}
           </p>
         </div>
-        <Badge variant={emp.status === "ACTIVE" ? "default" : "secondary"}>
+        <StatusBadge tone={emp.status === "ACTIVE" ? "success" : "info"}>
           {emp.status}
-        </Badge>
+        </StatusBadge>
       </div>
 
       {profile.scope === "all" && (canWrite || canResetPassword) ? (

@@ -1,7 +1,7 @@
 import { LeaveRequestStatus } from "@prisma/client";
 import { io } from "next/cache";
 import Link from "next/link";
-import { Badge } from "@/components/ui/badge";
+import { StatusBadge, leaveStatusTone } from "@/components/ui/status-badge";
 import {
   Card,
   CardContent,
@@ -66,7 +66,7 @@ export default async function MyLeavePage({
       : null;
 
   return (
-    <main className="max-w-5xl space-y-6">
+    <div className="max-w-5xl space-y-6">
       <h1 className="text-2xl font-semibold tracking-tight">My Leave</h1>
       {data ? (
         <>
@@ -146,15 +146,9 @@ export default async function MyLeavePage({
                             {request.totalDays.toString()}
                           </TableCell>
                           <TableCell>
-                            <Badge
-                              variant={
-                                request.status === LeaveRequestStatus.REJECTED
-                                  ? "destructive"
-                                  : "secondary"
-                              }
-                            >
+                            <StatusBadge tone={leaveStatusTone[request.status]}>
                               {leaveStatusLabels[request.status]}
-                            </Badge>
+                            </StatusBadge>
                             {request.status === LeaveRequestStatus.REJECTED && (
                               <p className="text-muted-foreground mt-1 max-w-xs text-xs break-words whitespace-normal">
                                 {request.managerComment ?? request.hrComment}
@@ -227,6 +221,6 @@ export default async function MyLeavePage({
           </CardHeader>
         </Card>
       )}
-    </main>
+    </div>
   );
 }

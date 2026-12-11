@@ -3,7 +3,10 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { AttendanceStatus } from "@prisma/client";
-import { Badge } from "@/components/ui/badge";
+import {
+  StatusBadge,
+  attendanceStatusTone,
+} from "@/components/ui/status-badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -130,15 +133,15 @@ export function MyAttendancePunchCard({
               {isPending ? "Checking out..." : "Check Out"}
             </Button>
           ) : punchState.kind === "COMPLETED" ? (
-            <Badge variant="outline">Shift Completed</Badge>
+            <StatusBadge tone="info">Shift Completed</StatusBadge>
           ) : punchState.kind === "CHECK_IN_OPENS_AT" ? (
-            <Badge variant="secondary">
+            <StatusBadge tone="info">
               Check-in opens at {punchState.opensAtLabel}
-            </Badge>
+            </StatusBadge>
           ) : punchState.kind === "WEEKEND" ? (
-            <Badge variant="outline">WEEKEND</Badge>
+            <StatusBadge tone="info">WEEKEND</StatusBadge>
           ) : punchState.kind === "HOLIDAY" ? (
-            <Badge variant="outline">HOLIDAY</Badge>
+            <StatusBadge tone="info">HOLIDAY</StatusBadge>
           ) : (
             <Button type="button" onClick={handleCheckIn} disabled={isPending}>
               {isPending ? "Checking in..." : "Check In"}
@@ -158,7 +161,7 @@ export function MyAttendancePunchCard({
         {toast ? (
           <div
             role="status"
-            className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-300"
+            className="border-success bg-success-surface text-success rounded-md border px-3 py-2 text-sm"
           >
             {toast}
           </div>
@@ -169,9 +172,11 @@ export function MyAttendancePunchCard({
             <div>
               <p className="text-muted-foreground text-xs">Status</p>
               <div className="mt-1 flex flex-wrap gap-1">
-                <Badge>{activeRecord.status}</Badge>
+                <StatusBadge tone={attendanceStatusTone[activeRecord.status]}>
+                  {activeRecord.status}
+                </StatusBadge>
                 {activeRecord.isOverridden ? (
-                  <Badge variant="secondary">Overridden</Badge>
+                  <StatusBadge tone="info">Overridden</StatusBadge>
                 ) : null}
               </div>
             </div>
