@@ -125,14 +125,11 @@ Executed inside a `prisma.$transaction` (with retry wrapper on `P2002` for auto-
 
 ---
 
-## 6. Hooks for Leave Module (Comments Only — No Leave Logic Yet)
+## 6. Leave lifecycle hooks
 
-`src/modules/employees/service.ts` will document exact `// TODO(leave): ...` hook points for:
+Hire and rehire initialize balances for the applicable year. Confirmation refreshes eligible accrual. Deactivation cancels pending requests, releases reservations and slots, expires unused balance, clears assigned pending reviews and flags approved leave beyond the exit date. Rehire preserves old grant, use and expiry history. A reporting-line change preserves the assigned reviewer. See [Leave design](LEAVE.md).
 
-- **On Hire / Reactivation:** Initialize current-year `LeaveBalance` rows and `PRO_RATA_GRANT` `LeaveLedgerEntry` rows (Sick `10`, Casual `7` pro-rated by joining date).
-- **On Confirmation (`confirmEmployee`):** Mark eligibility for lazy monthly Earned Leave accrual (`+1.0`/month).
-- **On Deactivation:** Cancel the employee's pending `LeaveRequest` rows (releasing `pending` balance) and flag pending `LeaveRequest` rows assigned to them (`assignedApproverId`) for HR reassignment.
-- **On Manager Change:** Existing `LeaveRequest` rows keep their current `assignedApproverId`; HR can manually reassign them if needed.
+Deactivation and role changes cannot remove the last active Super Admin.
 
 ---
 
@@ -165,4 +162,4 @@ Executed inside a `prisma.$transaction` (with retry wrapper on `P2002` for auto-
 5. **No Automatic Manager Demotion:** Removing all subordinates does not auto-demote a `MANAGER` back to `EMPLOYEE`.
 6. **Career / Promotion History:** Beyond employment tenures (`EmploymentHistory`), designation/department/salary changes are tracked only in `AuditLog`.
 7. **Bulk CSV Import / Export & Visual Org Chart:** Deferred post-MVP.
-8. **Leave Module Hooks:** Hook points are documented; actual `LeaveBalance` / `LeaveRequest` mutations will be wired in the Leave module.
+8. **Leave lifecycle hooks:** Leave grants, accrual and exit settlements run in the employee write transaction.

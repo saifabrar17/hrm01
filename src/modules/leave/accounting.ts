@@ -53,9 +53,27 @@ async function hasClosedLeaveYear(
   employeeId: string,
   leaveYear: number,
 ) {
+  if (await isLeaveYearRolledOver(tx, leaveYear)) return true;
   return Boolean(
     await tx.leaveLedgerEntry.findFirst({
       where: { employeeId, leaveYear, entryType: Movement.YEAR_END_RESET },
+      select: { id: true },
+    }),
+  );
+}
+
+export function leaveRolloverAuditId(leaveYear: number) {
+  // The deterministic audit key also makes the company-wide close unique.
+  return `leave-year-rollover:${leaveYear}`;
+}
+
+export async function isLeaveYearRolledOver(
+  tx: Prisma.TransactionClient,
+  leaveYear: number,
+) {
+  return Boolean(
+    await tx.auditLog.findUnique({
+      where: { id: leaveRolloverAuditId(leaveYear) },
       select: { id: true },
     }),
   );
@@ -193,6 +211,14 @@ export async function postRequestBalanceMovement(
   }
   const tenure = restoring ? await getRequestTenure(tx, request) : null;
   for (const [leaveYear, days] of slotsByYear) {
+    if (
+      movement === Movement.LEAVE_RESERVE &&
+      (await isLeaveYearRolledOver(tx, leaveYear))
+    ) {
+      throw new ValidationError(
+        `Leave year ${leaveYear} is closed. Contact HR for corrections.`,
+      );
+    }
     const entries = priorEntries.filter(
       (entry) => entry.leaveYear === leaveYear,
     );

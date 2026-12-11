@@ -5,12 +5,16 @@ import {
   Prisma,
   type EmploymentHistory,
   type LeavePolicyConfig,
+  type LeaveLedgerEntry,
 } from "@prisma/client";
 import {
   parseDateOnlyToUtcMidnight,
   toDhakaDateString,
 } from "@/modules/attendance/time";
-import { availableLeaveDays } from "@/modules/leave/accounting";
+import {
+  availableLeaveDays,
+  isLeaveYearRolledOver,
+} from "@/modules/leave/accounting";
 
 export type LeaveTenure = Pick<
   EmploymentHistory,
@@ -168,37 +172,15 @@ async function grantTenureEntitlements(
   return policy;
 }
 
-export async function accrueEarnedLeave(
-  tx: Prisma.TransactionClient,
+export function unpaidEarnedMonths(
   tenure: LeaveTenure,
-  policy: Pick<LeavePolicyConfig, "leaveYear" | "earnedMonthlyAccrual">,
-  actorId: string,
+  year: number,
   asOf: Date,
+  prior: Pick<
+    LeaveLedgerEntry,
+    "referenceId" | "entryType" | "openingBalance" | "createdAt"
+  >[],
 ) {
-  const year = policy.leaveYear;
-  const months = completedEarnedMonths(tenure, year, asOf);
-  const rate = policy.earnedMonthlyAccrual;
-  if (!months.length || rate.lte(0)) return;
-
-  const key = {
-    employeeId: tenure.employeeId,
-    leaveYear: year,
-    leaveType: LeaveType.EARNED,
-  };
-  const prior = await tx.leaveLedgerEntry.findMany({
-    where: {
-      ...key,
-      entryType: {
-        in: [LedgerEntryType.MONTHLY_ACCRUAL, LedgerEntryType.OPENING_BALANCE],
-      },
-    },
-    select: {
-      referenceId: true,
-      entryType: true,
-      openingBalance: true,
-      createdAt: true,
-    },
-  });
   const posted = new Set(
     prior
       .filter((entry) => entry.entryType === LedgerEntryType.MONTHLY_ACCRUAL)
@@ -218,17 +200,72 @@ export async function accrueEarnedLeave(
     new Prisma.Decimal(snapshot.accrued).gt(0)
       ? parseDateOnlyToUtcMidnight(toDhakaDateString(opening.createdAt))
       : null;
-  const due = months
+  return completedEarnedMonths(tenure, year, asOf)
     .map(({ start, end }) => ({
       end,
-      referenceId: `${tenure.employeeId}:${start.toISOString().slice(0, 7)}`,
+      referenceId: tenure.employeeId + ":" + start.toISOString().slice(0, 7),
     }))
     .filter(
       ({ end, referenceId }) =>
         !posted.has(referenceId) && (!throughOpening || end >= throughOpening),
-    );
-  if (!due.length) return;
+    )
+    .map(({ referenceId }) => referenceId);
+}
 
+export function earnedMonthEntry(
+  key: { employeeId: string; leaveYear: number; leaveType: LeaveType },
+  referenceId: string,
+  rate: Prisma.Decimal,
+  balanceAfter: Prisma.Decimal,
+  actorId: string,
+) {
+  return {
+    ...key,
+    entryType: LedgerEntryType.MONTHLY_ACCRUAL,
+    delta: rate,
+    balanceAfter,
+    referenceType: "MONTHLY_ACCRUAL",
+    referenceId,
+    actorId,
+  };
+}
+
+export async function accrueEarnedLeave(
+  tx: Prisma.TransactionClient,
+  tenure: LeaveTenure,
+  policy: Pick<LeavePolicyConfig, "leaveYear" | "earnedMonthlyAccrual">,
+  actorId: string,
+  asOf: Date,
+) {
+  const year = policy.leaveYear;
+  const rate = policy.earnedMonthlyAccrual;
+  if (
+    rate.lte(0) ||
+    !completedEarnedMonths(tenure, year, asOf).length ||
+    (await isLeaveYearRolledOver(tx, year))
+  )
+    return;
+  const key = {
+    employeeId: tenure.employeeId,
+    leaveYear: year,
+    leaveType: LeaveType.EARNED,
+  };
+  const prior = await tx.leaveLedgerEntry.findMany({
+    where: {
+      ...key,
+      entryType: {
+        in: [LedgerEntryType.MONTHLY_ACCRUAL, LedgerEntryType.OPENING_BALANCE],
+      },
+    },
+    select: {
+      referenceId: true,
+      entryType: true,
+      openingBalance: true,
+      createdAt: true,
+    },
+  });
+  const due = unpaidEarnedMonths(tenure, year, asOf, prior);
+  if (!due.length) return;
   const increase = rate.times(due.length);
   const balance = await tx.leaveBalance.upsert({
     where: { employeeId_leaveYear_leaveType: key },
@@ -237,15 +274,15 @@ export async function accrueEarnedLeave(
   });
   const before = availableLeaveDays(balance).minus(increase);
   await tx.leaveLedgerEntry.createMany({
-    data: due.map(({ referenceId }, index) => ({
-      ...key,
-      entryType: LedgerEntryType.MONTHLY_ACCRUAL,
-      delta: rate,
-      balanceAfter: before.plus(rate.times(index + 1)),
-      referenceType: "MONTHLY_ACCRUAL",
-      referenceId,
-      actorId,
-    })),
+    data: due.map((referenceId, index) =>
+      earnedMonthEntry(
+        key,
+        referenceId,
+        rate,
+        before.plus(rate.times(index + 1)),
+        actorId,
+      ),
+    ),
   });
 }
 

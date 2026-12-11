@@ -7,17 +7,23 @@ import {
 } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { beforeEach, expect, it, vi } from "vitest";
-import { ConflictError, UnauthorizedError } from "@/lib/errors";
+import { ConflictError, ForbiddenError, UnauthorizedError } from "@/lib/errors";
 import { requirePermission, requireUser } from "@/modules/auth/dal";
 import {
   applyLeaveAction,
+  assignLeaveReviewerAction,
   cancelLeaveAction,
   correctLeaveAction,
   reviewLeaveAction,
 } from "@/modules/leave/actions";
 import { cancelLeaveRequest } from "@/modules/leave/cancellation";
 import { correctLeaveRequest } from "@/modules/leave/corrections";
-import { reviewLeaveRequest } from "@/modules/leave/review";
+import { runLeaveRolloverAction } from "@/modules/leave/rollover-action";
+import { runLeaveRollover } from "@/modules/leave/rollover";
+import {
+  assignLeaveReviewer,
+  reviewLeaveRequest,
+} from "@/modules/leave/review";
 import { applyLeave } from "@/modules/leave/service";
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -32,6 +38,10 @@ vi.mock("@/modules/leave/corrections", () => ({
   correctLeaveRequest: vi.fn(),
 }));
 vi.mock("@/modules/leave/service", () => ({ applyLeave: vi.fn() }));
+vi.mock("@/modules/leave/rollover", () => ({
+  leaveRolloverPermission: "leave:policy_write",
+  runLeaveRollover: vi.fn(),
+}));
 vi.mock("@/modules/leave/review", () => ({
   reviewLeaveRequest: vi.fn(),
   assignLeaveReviewer: vi.fn(),
@@ -61,6 +71,70 @@ beforeEach(() => {
   vi.mocked(requirePermission).mockResolvedValue(actor);
 });
 
+it.each([
+  ["submission", applyLeaveAction, applyLeave, {}],
+  [
+    "HR review",
+    reviewLeaveAction,
+    reviewLeaveRequest,
+    { stage: "hr", decision: "approve" },
+  ],
+  [
+    "manager review",
+    reviewLeaveAction,
+    reviewLeaveRequest,
+    { stage: "manager", decision: "approve" },
+  ],
+  [
+    "reviewer assignment",
+    assignLeaveReviewerAction,
+    assignLeaveReviewer,
+    { reviewerId: "reviewer" },
+  ],
+  [
+    "correction",
+    correctLeaveAction,
+    correctLeaveRequest,
+    { decision: "cancel" },
+  ],
+  [
+    "rollover",
+    runLeaveRolloverAction,
+    runLeaveRollover,
+    { year: "2025", version: "a".repeat(64) },
+  ],
+] as const)(
+  "returns the forbidden failure for %s before invoking a write",
+  async (_name, action, service, fields) => {
+    const forbidden = new ForbiddenError();
+    vi.mocked(requirePermission).mockRejectedValueOnce(forbidden);
+    const form = requestForm();
+    form.set("requestId", "request");
+    form.set("version", "2026-12-08T08:00:00.000Z");
+    for (const [field, value] of Object.entries(fields)) form.set(field, value);
+    await expect(action({}, form)).resolves.toEqual({
+      ok: false,
+      error: forbidden.message,
+    });
+    expect(service).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  },
+);
+
+it("returns the forbidden failure from the cancellation service", async () => {
+  const forbidden = new ForbiddenError();
+  vi.mocked(requireUser).mockResolvedValue(actor);
+  vi.mocked(cancelLeaveRequest).mockRejectedValueOnce(forbidden);
+  const form = requestForm();
+  form.set("requestId", "request");
+  form.set("version", "2026-12-08T08:00:00.000Z");
+  await expect(cancelLeaveAction({}, form)).resolves.toEqual({
+    ok: false,
+    error: forbidden.message,
+  });
+  expect(revalidatePath).not.toHaveBeenCalled();
+});
+
 it("authorizes the submitted approval stage before mutating and refreshes both queues", async () => {
   const manager = { ...actor, role: Role.MANAGER };
   vi.mocked(requirePermission).mockResolvedValue(manager);
@@ -71,7 +145,7 @@ it("authorizes the submitted approval stage before mutating and refreshes both q
   form.set("requestId", "review-request");
   form.set("stage", "manager");
   form.set("decision", "approve");
-  await expect(reviewLeaveAction({}, form)).resolves.toEqual({});
+  await expect(reviewLeaveAction({}, form)).resolves.toEqual({ ok: true });
   expect(requirePermission).toHaveBeenCalledWith("leave:approve_manager");
   expect(reviewLeaveRequest).toHaveBeenCalledWith(
     manager,
@@ -87,7 +161,7 @@ it("withdraws using the signed-in actor and refreshes leave and attendance", asy
   form.set("requestId", "request");
   form.set("version", "2026-12-08T08:00:00.000Z");
   form.set("employeeId", "someone-else");
-  await expect(cancelLeaveAction({}, form)).resolves.toEqual({});
+  await expect(cancelLeaveAction({}, form)).resolves.toEqual({ ok: true });
   expect(cancelLeaveRequest).toHaveBeenCalledWith(actor, {
     requestId: "request",
     version: "2026-12-08T08:00:00.000Z",
@@ -111,7 +185,7 @@ it("requires HR permission before sending a normalized half-day correction to th
   expect(correctLeaveRequest).not.toHaveBeenCalled();
   const hr = { ...actor, role: Role.HR_ADMIN };
   vi.mocked(requirePermission).mockResolvedValueOnce(hr);
-  await expect(correctLeaveAction({}, form)).resolves.toEqual({});
+  await expect(correctLeaveAction({}, form)).resolves.toEqual({ ok: true });
   expect(requirePermission).toHaveBeenCalledWith("leave:approve_hr");
   expect(correctLeaveRequest).toHaveBeenCalledWith(
     hr,
@@ -134,6 +208,7 @@ it("submits a single-date half-day for the authorized employee and refreshes My 
   form.set("endDate", "2026-12-09");
 
   await expect(applyLeaveAction({}, form)).resolves.toEqual({
+    ok: true,
     formKey: "request",
     submittedDays: "0.5",
   });
@@ -156,7 +231,7 @@ it("rejects unauthenticated submissions before calling the service", async () =>
   expect(applyLeave).not.toHaveBeenCalled();
 });
 
-it("requires a full-day end date and retains the draft key after a backend rejection", async () => {
+it("requires a full-day end date and returns the standard failure after a backend rejection", async () => {
   await expect(
     applyLeaveAction({}, requestForm(LeaveDuration.FULL_DAY)),
   ).resolves.toMatchObject({
@@ -170,7 +245,7 @@ it("requires a full-day end date and retains the draft key after a backend rejec
   await expect(
     applyLeaveAction({ formKey: "previous" }, requestForm()),
   ).resolves.toEqual({
-    formKey: "previous",
+    ok: false,
     error: "This request overlaps an occupied leave slot.",
   });
   expect(revalidatePath).not.toHaveBeenCalled();

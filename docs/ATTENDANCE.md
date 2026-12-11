@@ -134,7 +134,7 @@ All time calculations and display formatters live in a pure, unit-tested helper 
 - **CRUD & Recomputation:**
   - List by `year` (with `includeArchived`), create, edit (`name`, `date`, `isLunar`, `notes`), and archive/unarchive (`isActive`).
   - Enforces unique `date` (`P2002` → friendly error).
-  - **Automatic System-Row Recomputation:** Holiday calendar changes recalculate unpunched, non-overridden rows for the affected dates to `HOLIDAY`, `WEEKEND`, `ON_LEAVE`, or `ABSENT`. The same transaction flags pending and approved leave requests spanning an affected date for HR recalculation.
+  - **Automatic System-Row Recomputation:** Holiday calendar changes recalculate unpunched, non-overridden rows for the affected dates to `HOLIDAY`, `WEEKEND`, `ON_LEAVE`, or `ABSENT`. The same transaction flags pending and approved leave requests spanning either affected date, including dates excluded by the original calendar. See [Leave corrections](LEAVE.md#5-attendance-and-calendar-corrections).
   - Writes `PUBLIC_HOLIDAY_CREATED`, `PUBLIC_HOLIDAY_UPDATED`, `PUBLIC_HOLIDAY_ARCHIVED`, or `PUBLIC_HOLIDAY_UNARCHIVED` to `AuditLog` including `recomputedCount`.
 
 ---

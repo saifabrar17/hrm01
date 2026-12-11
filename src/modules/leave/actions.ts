@@ -20,14 +20,24 @@ import {
 } from "@/modules/leave/schemas";
 import { applyLeave } from "@/modules/leave/service";
 
-export interface LeaveFormState {
+export interface LeaveFormState extends LeaveReviewFormState {
   formKey?: string;
-  error?: string;
   submittedDays?: string;
 }
 
 export interface LeaveReviewFormState {
+  ok?: boolean;
   error?: string;
+}
+
+function handleActionError(error: unknown) {
+  return {
+    ok: false,
+    error:
+      error instanceof AppError
+        ? error.message
+        : "An unexpected error occurred.",
+  };
 }
 
 function refreshLeaveViews() {
@@ -51,20 +61,16 @@ export async function cancelLeaveAction(
     version: formData.get("version"),
     reason: formData.get("reason") ?? undefined,
   });
-  if (!parsed.success) return { error: "Check the cancellation details." };
+  if (!parsed.success)
+    return { ok: false, error: "Check the cancellation details." };
   try {
     const actor = await requireUser();
     await cancelLeaveRequest(actor, parsed.data);
     refreshLeaveViews();
     refreshAttendanceViews();
-    return {};
+    return { ok: true };
   } catch (error) {
-    return {
-      error:
-        error instanceof AppError
-          ? error.message
-          : "Could not cancel this request. Please try again.",
-    };
+    return handleActionError(error);
   }
 }
 
@@ -87,6 +93,7 @@ export async function correctLeaveAction(
   });
   if (!parsed.success)
     return {
+      ok: false,
       error: parsed.error.issues[0]?.message ?? "Check the correction details.",
     };
   try {
@@ -94,14 +101,9 @@ export async function correctLeaveAction(
     await correctLeaveRequest(actor, parsed.data);
     refreshLeaveViews();
     refreshAttendanceViews();
-    return {};
+    return { ok: true };
   } catch (error) {
-    return {
-      error:
-        error instanceof AppError
-          ? error.message
-          : "Could not save the correction. Please try again.",
-    };
+    return handleActionError(error);
   }
 }
 
@@ -118,6 +120,7 @@ export async function reviewLeaveAction(
   });
   if (!parsed.success)
     return {
+      ok: false,
       error: parsed.error.issues[0]?.message ?? "Check the review details.",
     };
   try {
@@ -129,14 +132,9 @@ export async function reviewLeaveAction(
     if (review.status === LeaveRequestStatus.APPROVED) {
       refreshAttendanceViews();
     }
-    return {};
+    return { ok: true };
   } catch (error) {
-    return {
-      error:
-        error instanceof AppError
-          ? error.message
-          : "Could not save this review. Please try again.",
-    };
+    return handleActionError(error);
   }
 }
 
@@ -148,28 +146,21 @@ export async function assignLeaveReviewerAction(
     requestId: formData.get("requestId"),
     reviewerId: formData.get("reviewerId"),
   });
-  if (!parsed.success) return { error: "Choose a reviewer." };
+  if (!parsed.success) return { ok: false, error: "Choose a reviewer." };
   try {
     const actor = await requirePermission(leaveReviewPermission.hr);
     await assignLeaveReviewer(actor, parsed.data);
     refreshLeaveViews();
-    return {};
+    return { ok: true };
   } catch (error) {
-    return {
-      error:
-        error instanceof AppError
-          ? error.message
-          : "Could not assign this reviewer. Please try again.",
-    };
+    return handleActionError(error);
   }
 }
 
 export async function applyLeaveAction(
-  previous: LeaveFormState,
+  _previous: LeaveFormState,
   formData: FormData,
 ): Promise<LeaveFormState> {
-  const formKey =
-    typeof previous?.formKey === "string" ? previous.formKey : undefined;
   try {
     const actor = await requirePermission("leave:apply");
     const duration = formData.get("duration");
@@ -186,21 +177,15 @@ export async function applyLeaveAction(
     });
     if (!parsed.success) {
       return {
-        formKey,
+        ok: false,
         error: parsed.error.issues[0]?.message ?? "Check your request details.",
       };
     }
 
     const request = await applyLeave(actor, parsed.data);
     refreshLeaveViews();
-    return { formKey: request.id, submittedDays: request.totalDays };
+    return { ok: true, formKey: request.id, submittedDays: request.totalDays };
   } catch (error) {
-    return {
-      formKey,
-      error:
-        error instanceof AppError
-          ? error.message
-          : "Could not submit your leave request. Please try again.",
-    };
+    return handleActionError(error);
   }
 }

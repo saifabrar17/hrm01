@@ -528,6 +528,9 @@ test("blocks deactivation of dept head, allows after reassign (revoking open ses
   // 4. Deactivate succeeds -> open session immediately stops working
   await page.goto(`/employees/${lifeEmp.id}`);
   await page.getByRole("button", { name: "Deactivate" }).click();
+  await page
+    .getByLabel("Exit Date")
+    .fill(new Date(Date.now() - 86_400_000).toISOString().slice(0, 10));
   await page.getByLabel("Exit Reason").fill("Resigned");
   await page
     .getByRole("dialog")

@@ -8,9 +8,11 @@ import {
   LeaveDuration,
   LeaveRequestStatus,
   LeaveType,
+  Prisma,
   Role,
 } from "@prisma/client";
 import { afterAll, assert, beforeAll, describe, expect, it } from "vitest";
+import { ForbiddenError } from "@/lib/errors";
 import { serializableTransaction } from "@/lib/transaction";
 import {
   checkIn,
@@ -20,14 +22,28 @@ import {
   togglePublicHolidayArchive,
   updatePublicHoliday,
 } from "@/modules/attendance/service";
+import { getDhakaDayOfWeek } from "@/modules/attendance/time";
 import { getTestPrisma } from "@/modules/auth/__tests__/test-db";
+import {
+  deactivateEmployee,
+  updateEmployee,
+} from "@/modules/employees/service";
 import {
   postRequestBalanceMovement,
   recordOpeningBalance,
 } from "@/modules/leave/accounting";
 import { cancelLeaveRequest } from "@/modules/leave/cancellation";
 import { correctLeaveRequest } from "@/modules/leave/corrections";
-import { applyLeave, getMyLeaveBalances } from "@/modules/leave/service";
+import { reconcileLeaveBalances } from "@/modules/leave/reconciliation";
+import {
+  previewLeaveRollover,
+  runLeaveRollover,
+} from "@/modules/leave/rollover";
+import {
+  applyLeave,
+  getMyLeaveBalances,
+  getMyLeaveRequests,
+} from "@/modules/leave/service";
 import {
   assignLeaveReviewer,
   getLeaveMaintenanceQueue,
@@ -183,6 +199,665 @@ describe("Leave slot and balance foundation", () => {
     await db.$disconnect();
   });
 
+  it.each([
+    "submit",
+    "HR review",
+    "manager review",
+    "assignment",
+    "withdrawal",
+    "correction",
+    "rollover",
+  ] as const)(
+    "denies an unauthorized %s without changing stored leave rows",
+    async (operation) => {
+      const employee = await createApplicant(
+        `permission-${operation.replaceAll(" ", "-")}`,
+      );
+      const outsider = await createApplicant(
+        `outsider-${operation.replaceAll(" ", "-")}`,
+        [],
+      );
+      const { id } = await applyLeave(employee, crossYear, db, now);
+      const version = (
+        await db.leaveRequest.findUniqueOrThrow({ where: { id } })
+      ).updatedAt.toISOString();
+      const snapshot = () =>
+        db.leaveRequest.findUnique({
+          where: { id },
+          include: {
+            slots: true,
+            employee: {
+              select: {
+                leaveBalances: true,
+                leaveLedger: true,
+                attendanceRecords: true,
+              },
+            },
+          },
+        });
+      const before = await snapshot();
+      const auditCount = await db.auditLog.count({
+        where: { actorId: outsider.id },
+      });
+      const write = {
+        submit: () =>
+          applyLeave({ ...outsider, employeeId: null }, crossYear, db, now),
+        "HR review": () =>
+          reviewLeaveRequest(
+            outsider,
+            { requestId: id, stage: "hr", decision: "approve" },
+            db,
+            now,
+          ),
+        "manager review": () =>
+          reviewLeaveRequest(
+            outsider,
+            { requestId: id, stage: "manager", decision: "approve" },
+            db,
+            now,
+          ),
+        assignment: () =>
+          assignLeaveReviewer(
+            outsider,
+            { requestId: id, reviewerId: outsider.employeeId },
+            db,
+          ),
+        withdrawal: () =>
+          cancelLeaveRequest(outsider, { requestId: id }, db, now),
+        correction: () =>
+          correctLeaveRequest(
+            outsider,
+            {
+              requestId: id,
+              version,
+              decision: "cancel",
+              reason: "Unauthorized",
+            },
+            db,
+            now,
+          ),
+        rollover: () => runLeaveRollover(outsider, 2097, "unused", db, now),
+      }[operation];
+      await expect(
+        Promise.resolve().then(async () => {
+          await write();
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenError);
+      expect(await snapshot()).toEqual(before);
+      expect(await db.auditLog.count({ where: { actorId: outsider.id } })).toBe(
+        auditCount,
+      );
+      expect(
+        await db.leaveRequest.count({
+          where: { employeeId: outsider.employeeId },
+        }),
+      ).toBe(0);
+    },
+    45000,
+  );
+
+  it.each(["other HR admin", "Super Admin"] as const)(
+    "allows %s to perform HR review on an HR Admin's request",
+    async (role) => {
+      const applicant = await createApplicant(
+        `hr-applicant-${role.replaceAll(" ", "-")}`,
+        years,
+        Role.HR_ADMIN,
+      );
+      const reviewer = await createApplicant(
+        `hr-reviewer-${role.replaceAll(" ", "-")}`,
+        [],
+        role === "Super Admin" ? Role.SUPER_ADMIN : Role.HR_ADMIN,
+      );
+      const { id } = await applyLeave(applicant, crossYear, db, now);
+      await reviewLeaveRequest(
+        reviewer,
+        { requestId: id, stage: "hr", decision: "approve" },
+        db,
+        now,
+      );
+      await expect(
+        db.leaveRequest.findUnique({ where: { id } }),
+      ).resolves.toMatchObject({
+        status: LeaveRequestStatus.PENDING_MANAGER,
+        hrReviewerId: reviewer.id,
+      });
+      await expect(
+        db.auditLog.findFirst({
+          where: {
+            entityId: id,
+            actorId: reviewer.id,
+            action: "LEAVE_HR_APPROVED",
+          },
+        }),
+      ).resolves.not.toBeNull();
+    },
+    45000,
+  );
+
+  it("blocks an HR Admin from approving their own leave", async () => {
+    const applicant = await createApplicant("hr-self", years, Role.HR_ADMIN);
+    const { id } = await applyLeave(applicant, crossYear, db, now);
+    await expect(
+      reviewLeaveRequest(
+        applicant,
+        { requestId: id, stage: "hr", decision: "approve" },
+        db,
+        now,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    expect(
+      await db.auditLog.count({
+        where: { entityId: id, action: "LEAVE_HR_APPROVED" },
+      }),
+    ).toBe(0);
+  }, 45000);
+
+  it("keeps an unstaffed HR request pending and allows the requester to withdraw it", async () => {
+    const applicant = await createApplicant(
+      "hr-unstaffed",
+      years,
+      Role.HR_ADMIN,
+    );
+    const manager = await createApplicant("cannot-stage-one", [], Role.MANAGER);
+    const { id } = await applyLeave(applicant, crossYear, db, now);
+    await expect(
+      reviewLeaveRequest(
+        manager,
+        { requestId: id, stage: "hr", decision: "approve" },
+        db,
+        now,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    const queue = await getLeaveReviewQueue(applicant, "hr", db);
+    expect(queue.requests.some((request) => request.id === id)).toBe(false);
+    expect(queue.assignments.some((request) => request.id === id)).toBe(false);
+    await expect(
+      db.leaveRequest.findUnique({ where: { id } }),
+    ).resolves.toMatchObject({ status: LeaveRequestStatus.PENDING_HR });
+    await expect(
+      cancelLeaveRequest(applicant, { requestId: id }, db, now),
+    ).resolves.toMatchObject({ status: LeaveRequestStatus.CANCELLED });
+  }, 45000);
+
+  it("reports injected available balance drift from the opening baseline without repairing it", async () => {
+    const employee = await createApplicant("drift");
+    const hr = await createApplicant("drift-hr", [], Role.HR_ADMIN);
+    const where = {
+      employeeId_leaveYear_leaveType: {
+        employeeId: employee.employeeId,
+        leaveYear: 2098,
+        leaveType: LeaveType.CASUAL,
+      },
+    };
+    await db.leaveBalance.update({ where, data: { entitled: 9 } });
+    const report = await reconcileLeaveBalances(hr, 2098, db);
+    expect(Object.keys(report).sort()).toEqual([
+      "balancesChecked",
+      "discrepancies",
+      "leaveYear",
+      "missingBalances",
+    ]);
+    expect(report).toMatchObject({
+      discrepancies: expect.arrayContaining([
+        {
+          employeeId: employee.employeeId,
+          leaveType: LeaveType.CASUAL,
+          actual: "9",
+          expected: "8",
+        },
+      ]),
+    });
+    await expect(
+      Promise.resolve().then(() => reconcileLeaveBalances(employee, 2098, db)),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    expect(
+      (await db.leaveBalance.findUniqueOrThrow({ where })).entitled.toString(),
+    ).toBe("9");
+  }, 45000);
+
+  it("rejects a negative balance column and keeps the row unchanged", async () => {
+    const applicant = await createApplicant("negative");
+    const where = {
+      employeeId_leaveYear_leaveType: {
+        employeeId: applicant.employeeId,
+        leaveYear: 2098,
+        leaveType: LeaveType.CASUAL,
+      },
+    };
+    await expect(
+      db.leaveBalance.update({ where, data: { used: -0.5 } }),
+    ).rejects.toBeInstanceOf(Prisma.PrismaClientKnownRequestError);
+    expect(
+      (await db.leaveBalance.findUniqueOrThrow({ where })).used.toString(),
+    ).toBe("0");
+  }, 45000);
+
+  it("requires a current rollover preview and transfers capped Earned Leave only once", async () => {
+    const year = 1997;
+    const cutover = new Date("1997-12-31T18:00:00Z");
+    const employee = await createApplicant("rollover", []);
+    const hr = await createApplicant("rollover-hr", [], Role.HR_ADMIN);
+    const joiningDate = new Date("1997-12-01");
+    await db.employee.update({
+      where: { id: employee.employeeId },
+      data: {
+        employmentType: EmploymentType.PERMANENT,
+        currentJoiningDate: joiningDate,
+      },
+    });
+    await db.employmentHistory.updateMany({
+      where: { employeeId: employee.employeeId },
+      data: { joiningDate, employmentTypeAtStart: EmploymentType.PERMANENT },
+    });
+    await db.leaveBalance.create({
+      data: {
+        employeeId: employee.employeeId,
+        leaveYear: year,
+        leaveType: LeaveType.EARNED,
+        carriedForward: 45,
+      },
+    });
+    const beforeCutover = await previewLeaveRollover(
+      hr,
+      year,
+      db,
+      new Date(cutover.getTime() - 1),
+    );
+    expect(beforeCutover.blockers).toContain(
+      "Rollover opens on 1 January 1998 in Dhaka.",
+    );
+    const preview = await previewLeaveRollover(hr, year, db, cutover);
+    expect(preview.blockers).toEqual([]);
+    expect(Object.keys(preview).sort()).toEqual([
+      "blockers",
+      "completedAt",
+      "nextYear",
+      "rows",
+      "totals",
+      "version",
+      "year",
+    ]);
+    expect(Object.keys(preview.rows[0] ?? {}).sort()).toEqual([
+      "accrual",
+      "carry",
+      "close",
+      "employeeCode",
+      "employeeName",
+      "expire",
+      "grant",
+      "leaveType",
+      "pending",
+    ]);
+    expect(preview.rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          leaveType: LeaveType.EARNED,
+          accrual: "1",
+          close: "46",
+          carry: "40",
+          expire: "6",
+        }),
+      ]),
+    );
+    expect(
+      await db.leaveLedgerEntry.count({
+        where: { employeeId: employee.employeeId },
+      }),
+    ).toBe(0);
+    await expect(
+      runLeaveRollover(hr, year, beforeCutover.version, db, cutover),
+    ).rejects.toThrow("Refresh the preview");
+    await runLeaveRollover(hr, year, preview.version, db, cutover);
+    const policy = await db.leavePolicyConfig.findUniqueOrThrow({
+      where: { leaveYear: 1998 },
+    });
+    policyIds.push(policy.id);
+    await runLeaveRollover(hr, year, preview.version, db, cutover);
+    const rows = await db.leaveBalance.findMany({
+      where: { employeeId: employee.employeeId, leaveType: LeaveType.EARNED },
+      orderBy: { leaveYear: "asc" },
+    });
+    expect(
+      rows.map((row) => [
+        row.expired.toString(),
+        row.carriedForward.toString(),
+      ]),
+    ).toEqual([
+      ["46", "45"],
+      ["0", "40"],
+    ]);
+    expect(
+      await db.leaveLedgerEntry.count({
+        where: {
+          employeeId: employee.employeeId,
+          entryType: LedgerEntryType.YEAR_END_CARRY_FORWARD,
+        },
+      }),
+    ).toBe(1);
+  }, 45000);
+
+  it("prevents concurrent submissions for different dates from overspending", async () => {
+    const employee = await createApplicant("overspend");
+    await db.leaveBalance.update({
+      where: {
+        employeeId_leaveYear_leaveType: {
+          employeeId: employee.employeeId,
+          leaveYear: 2098,
+          leaveType: LeaveType.CASUAL,
+        },
+      },
+      data: { entitled: 1 },
+    });
+    const attempts = await Promise.allSettled(
+      ["2098-12-23", "2098-12-24"].map((date) =>
+        applyLeave(
+          employee,
+          { ...crossYear, startDate: date, endDate: date },
+          db,
+          now,
+        ),
+      ),
+    );
+    expect(
+      attempts.filter(({ status }) => status === "fulfilled"),
+    ).toHaveLength(1);
+    expect(
+      await db.leaveRequest.count({
+        where: { employeeId: employee.employeeId },
+      }),
+    ).toBe(1);
+    expect(await casualBalances(employee.employeeId)).toContainEqual([
+      2098, 1, 0,
+    ]);
+  }, 45000);
+
+  it("rolls back the entire rollover if its ledger write fails", async () => {
+    const year = 1991;
+    const cutover = new Date("1991-12-31T18:00:00Z");
+    const employee = await createApplicant("rollover-atomic", [year]);
+    const hr = await createApplicant("rollover-atomic-hr", [], Role.HR_ADMIN);
+    const preview = await previewLeaveRollover(hr, year, db, cutover);
+    expect(preview.blockers).toEqual([]);
+    const failingClient = {
+      $transaction: (
+        work: (tx: Prisma.TransactionClient) => Promise<unknown>,
+        options: { timeout?: number },
+      ) =>
+        db.$transaction(
+          (tx) =>
+            work(
+              new Proxy(tx, {
+                get(target, key, receiver) {
+                  if (key === "leaveLedgerEntry") {
+                    return new Proxy(target.leaveLedgerEntry, {
+                      get(ledger, method, delegate) {
+                        if (method === "createMany")
+                          return () => {
+                            throw new Error("Injected rollover ledger failure");
+                          };
+                        return Reflect.get(ledger, method, delegate);
+                      },
+                    });
+                  }
+                  return Reflect.get(target, key, receiver);
+                },
+              }),
+            ),
+          options,
+        ),
+    } as unknown as typeof db;
+    await expect(
+      runLeaveRollover(hr, year, preview.version, failingClient, cutover),
+    ).rejects.toThrow("Injected rollover ledger failure");
+    const after = await previewLeaveRollover(hr, year, db, cutover);
+    expect(after.version).toBe(preview.version);
+    expect(after.completedAt).toBeNull();
+    expect(
+      await db.leaveLedgerEntry.count({
+        where: {
+          employeeId: employee.employeeId,
+          entryType: LedgerEntryType.YEAR_END_RESET,
+        },
+      }),
+    ).toBe(0);
+  }, 45000);
+
+  it("rejects a date outside the configured backdating window", async () => {
+    const employee = await createApplicant("backdating");
+    await expect(
+      applyLeave(
+        employee,
+        { ...crossYear, startDate: "2098-10-22", endDate: "2098-10-22" },
+        db,
+        now,
+      ),
+    ).rejects.toThrow("backdating window");
+    expect(
+      await db.leaveRequest.count({
+        where: { employeeId: employee.employeeId },
+      }),
+    ).toBe(0);
+  });
+
+  it("rejects submission outside the current employment tenure", async () => {
+    const employee = await createApplicant("outside-tenure");
+    await expect(
+      applyLeave(
+        employee,
+        { ...crossYear, startDate: "2097-12-31", endDate: "2097-12-31" },
+        db,
+        now,
+      ),
+    ).rejects.toThrow("current tenure");
+    expect(
+      await db.leaveRequest.count({
+        where: { employeeId: employee.employeeId },
+      }),
+    ).toBe(0);
+  });
+
+  it("blocks rollover while an earlier year has unsettled balances", async () => {
+    const employee = await createApplicant("rollover-older", [1988]);
+    const hr = await createApplicant("rollover-older-hr", [], Role.HR_ADMIN);
+    const preview = await previewLeaveRollover(
+      hr,
+      1989,
+      db,
+      new Date("1990-01-01"),
+    );
+    expect(preview.blockers).toContain("Close leave year 1988 first.");
+    await expect(
+      runLeaveRollover(hr, 1989, preview.version, db, new Date("1990-01-01")),
+    ).rejects.toThrow("Close leave year 1988 first");
+    expect(
+      await db.leaveLedgerEntry.count({
+        where: {
+          employeeId: employee.employeeId,
+          entryType: LedgerEntryType.YEAR_END_RESET,
+        },
+      }),
+    ).toBe(0);
+  }, 45000);
+
+  it("limits My Leave to the requester and returns only request summary fields", async () => {
+    const employee = await createApplicant("own-summary");
+    const other = await createApplicant("other-summary");
+    const own = await applyLeave(employee, crossYear, db, now);
+    await applyLeave(
+      other,
+      { ...crossYear, reason: "Other employee private reason" },
+      db,
+      now,
+    );
+    const { rows } = await getMyLeaveRequests(employee, 1, db);
+    expect(rows.map(({ id }) => id)).toEqual([own.id]);
+    expect(Object.keys(rows[0] ?? {}).sort()).toEqual([
+      "cancellationReason",
+      "durationType",
+      "endDate",
+      "hrComment",
+      "id",
+      "leaveType",
+      "managerComment",
+      "startDate",
+      "status",
+      "totalDays",
+      "updatedAt",
+    ]);
+    const balances = await getMyLeaveBalances(employee, db, now);
+    expect(Object.keys(balances[0] ?? {}).sort()).toEqual([
+      "available",
+      "leaveType",
+      "leaveYear",
+      "pending",
+    ]);
+  }, 45000);
+
+  it("scopes approval reads and returns no sensitive employee fields", async () => {
+    const employee = await createApplicant("review-summary");
+    const manager = await createApplicant(
+      "review-summary-mgr",
+      [],
+      Role.MANAGER,
+    );
+    const outsider = await createApplicant(
+      "review-summary-other-mgr",
+      [],
+      Role.MANAGER,
+    );
+    const hr = await createApplicant("review-summary-hr", [], Role.HR_ADMIN);
+    await db.employee.update({
+      where: { id: employee.employeeId },
+      data: { managerId: manager.employeeId },
+    });
+    const { id } = await applyLeave(employee, crossYear, db, now);
+    const hrItem = (await getLeaveReviewQueue(hr, "hr", db)).requests.find(
+      (request) => request.id === id,
+    );
+    expect(Object.keys(hrItem?.employee ?? {}).sort()).toEqual([
+      "department",
+      "employeeCode",
+      "firstName",
+      "lastName",
+    ]);
+    await expect(getLeaveReviewQueue(manager, "hr", db)).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+    await reviewLeaveRequest(
+      hr,
+      { requestId: id, stage: "hr", decision: "approve" },
+      db,
+      now,
+    );
+    const item = (
+      await getLeaveReviewQueue(manager, "manager", db)
+    ).requests.find((request) => request.id === id);
+    expect(Object.keys(item ?? {}).sort()).toEqual([
+      "assignedApprover",
+      "assignedApproverId",
+      "durationType",
+      "employee",
+      "employeeId",
+      "endDate",
+      "hrReviewerId",
+      "id",
+      "leaveType",
+      "recalculationRequired",
+      "startDate",
+      "status",
+      "totalDays",
+    ]);
+    expect(Object.keys(item?.employee ?? {}).sort()).toEqual([
+      "department",
+      "employeeCode",
+      "firstName",
+      "lastName",
+    ]);
+    await reviewLeaveRequest(
+      manager,
+      { requestId: id, stage: "manager", decision: "approve" },
+      db,
+      now,
+    );
+    const maintenance = (
+      await getLeaveMaintenanceQueue(manager, "manager", 1, db, now)
+    ).requests.find((request) => request.id === id);
+    expect(Object.keys(maintenance ?? {}).sort()).toEqual(
+      [...Object.keys(item ?? {}), "version"].sort(),
+    );
+    expect(
+      (
+        await getLeaveMaintenanceQueue(outsider, "manager", 1, db, now)
+      ).requests.some((request) => request.id === id),
+    ).toBe(false);
+    await expect(
+      getLeaveMaintenanceQueue(employee, "hr", 1, db, now),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(
+      previewLeaveRollover(manager, 2097, db, now),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+  }, 45000);
+
+  it("keeps raw leave reasons out of audit JSON", async () => {
+    const employee = await createApplicant("audit-privacy");
+    const hr = await createApplicant("audit-privacy-hr", [], Role.HR_ADMIN);
+    const submissionReason = "Private audit submission fixture";
+    const reviewReason = "Private audit review fixture";
+    const request = await applyLeave(
+      employee,
+      { ...crossYear, reason: submissionReason },
+      db,
+      now,
+    );
+    await reviewLeaveRequest(
+      hr,
+      {
+        requestId: request.id,
+        stage: "hr",
+        decision: "reject",
+        reason: reviewReason,
+      },
+      db,
+      now,
+    );
+    const audit = await db.auditLog.findMany({
+      where: { entityId: request.id },
+      select: { beforeJson: true, afterJson: true },
+    });
+    expect(audit).toHaveLength(2);
+    expect(JSON.stringify(audit)).not.toContain(submissionReason);
+    expect(JSON.stringify(audit)).not.toContain(reviewReason);
+  }, 45000);
+
+  it("rolls back the whole request when December is unfunded", async () => {
+    const employee = await createApplicant("unfunded-december", [2099]);
+    await db.leaveBalance.create({
+      data: {
+        employeeId: employee.employeeId,
+        leaveYear: 2098,
+        leaveType: LeaveType.CASUAL,
+      },
+    });
+    await expect(applyLeave(employee, crossYear, db, now)).rejects.toThrow(
+      "Insufficient funded leave balance for 2098",
+    );
+    expect(await casualBalances(employee.employeeId)).toEqual([
+      [2098, 0, 0],
+      [2099, 0, 0],
+    ]);
+    expect(
+      await db.leaveRequest.count({
+        where: { employeeId: employee.employeeId },
+      }),
+    ).toBe(0);
+    expect(
+      await db.leaveRequestSlot.count({
+        where: { employeeId: employee.employeeId },
+      }),
+    ).toBe(0);
+  }, 45000);
+
   it("limits withdrawal to the requester and releases pending slots once", async () => {
     const employee = await createApplicant("withdraw");
     const other = await createApplicant("withdraw-other", []);
@@ -212,6 +887,281 @@ describe("Leave slot and balance foundation", () => {
       }),
     ).toBe(2);
   }, 45000);
+
+  it("enforces the current policy's minimum notice days", async () => {
+    const actor = await createApplicant("notice");
+    const policy = await db.leavePolicyConfig.findUniqueOrThrow({
+      where: { leaveYear: 2098 },
+    });
+    await db.leavePolicyConfig.update({
+      where: { id: policy.id },
+      data: { minNoticeDays: 2 },
+    });
+    try {
+      await expect(
+        applyLeave(
+          actor,
+          { ...crossYear, startDate: "2098-12-23", endDate: "2098-12-23" },
+          db,
+          now,
+        ),
+      ).rejects.toThrow("notice or backdating window");
+      expect(
+        await db.leaveRequest.count({
+          where: { employeeId: actor.employeeId },
+        }),
+      ).toBe(0);
+    } finally {
+      await db.leavePolicyConfig.update({
+        where: { id: policy.id },
+        data: { minNoticeDays: policy.minNoticeDays },
+      });
+    }
+  }, 45000);
+
+  it("falls back to the department head when the direct manager has no login", async () => {
+    const employee = await createApplicant("fallback");
+    const manager = await createApplicant(
+      "fallback-no-login",
+      [],
+      Role.MANAGER,
+    );
+    const head = await createApplicant("fallback-head", [], Role.MANAGER);
+    await db.employee.update({
+      where: { id: manager.employeeId },
+      data: { userId: null },
+    });
+    await db.employee.update({
+      where: { id: employee.employeeId },
+      data: { managerId: manager.employeeId },
+    });
+    await db.department.update({
+      where: { id: deptId },
+      data: { headEmployeeId: head.employeeId },
+    });
+    try {
+      const { id } = await applyLeave(employee, crossYear, db, now);
+      await expect(
+        db.leaveRequest.findUnique({ where: { id } }),
+      ).resolves.toMatchObject({ assignedApproverId: head.employeeId });
+    } finally {
+      await db.department.update({
+        where: { id: deptId },
+        data: { headEmployeeId: null },
+      });
+    }
+  }, 45000);
+
+  it("preserves an eligible reviewer when an employee changes reporting line", async () => {
+    const employee = await createApplicant("keep-assignment");
+    const first = await createApplicant(
+      "keep-assignment-first",
+      [],
+      Role.MANAGER,
+    );
+    const second = await createApplicant(
+      "keep-assignment-second",
+      [],
+      Role.MANAGER,
+    );
+    const hr = await createApplicant("keep-assignment-hr", [], Role.HR_ADMIN);
+    const row = await db.employee.update({
+      where: { id: employee.employeeId },
+      data: { managerId: first.employeeId },
+    });
+    const { id } = await applyLeave(employee, crossYear, db, now);
+    await updateEmployee(
+      hr,
+      {
+        ...row,
+        managerId: second.employeeId,
+        baseSalary: Number(row.baseSalary),
+      },
+      db,
+    );
+    await expect(
+      db.leaveRequest.findUnique({ where: { id } }),
+    ).resolves.toMatchObject({ assignedApproverId: first.employeeId });
+  }, 45000);
+
+  it("clears an assigned pending review when its former manager exits", async () => {
+    const employee = await createApplicant("exit-approval-applicant");
+    const manager = await createApplicant(
+      "exit-approval-manager",
+      [],
+      Role.MANAGER,
+    );
+    const hr = await createApplicant("exit-approval-hr", [], Role.HR_ADMIN);
+    await db.employee.update({
+      where: { id: employee.employeeId },
+      data: { managerId: manager.employeeId },
+    });
+    const { id } = await applyLeave(employee, crossYear, db, now);
+    await reviewLeaveRequest(
+      hr,
+      { requestId: id, stage: "hr", decision: "approve" },
+      db,
+      now,
+    );
+    await db.employee.update({
+      where: { id: employee.employeeId },
+      data: { managerId: null },
+    });
+    await deactivateEmployee(
+      hr,
+      {
+        employeeId: manager.employeeId,
+        exitDate: new Date("2098-12-29"),
+        exitReason: "End of tenure",
+      },
+      db,
+    );
+    await expect(
+      db.leaveRequest.findUnique({ where: { id } }),
+    ).resolves.toMatchObject({
+      status: LeaveRequestStatus.PENDING_MANAGER,
+      assignedApproverId: null,
+    });
+    expect(
+      (await getLeaveReviewQueue(hr, "hr", db)).assignments.some(
+        (request) => request.id === id,
+      ),
+    ).toBe(true);
+  }, 45000);
+
+  it("finalizes a missing attendance row as On Leave from approved full coverage", async () => {
+    const employee = await createApplicant("finalize-leave");
+    const hr = await createApplicant("finalize-leave-hr", [], Role.HR_ADMIN);
+    const manager = await createApplicant(
+      "finalize-leave-manager",
+      [],
+      Role.MANAGER,
+    );
+    await db.employee.update({
+      where: { id: employee.employeeId },
+      data: { managerId: manager.employeeId },
+    });
+    const date = "2098-12-26";
+    const { id } = await applyLeave(
+      employee,
+      { ...crossYear, startDate: date, endDate: date },
+      db,
+      now,
+    );
+    await reviewLeaveRequest(
+      hr,
+      { requestId: id, stage: "hr", decision: "approve" },
+      db,
+      now,
+    );
+    await reviewLeaveRequest(
+      manager,
+      { requestId: id, stage: "manager", decision: "approve" },
+      db,
+      now,
+    );
+    const where = {
+      employeeId: employee.employeeId,
+      attendanceDate: new Date(date),
+    };
+    expect(await db.attendanceRecord.deleteMany({ where })).toMatchObject({
+      count: 1,
+    });
+    await finalizeAttendanceDay(hr, { date }, db, {
+      now: () => new Date("2098-12-27T06:00:00Z"),
+    });
+    await expect(
+      db.attendanceRecord.findFirst({ where }),
+    ).resolves.toMatchObject({
+      status: AttendanceStatus.ON_LEAVE,
+      checkInAt: null,
+      checkOutAt: null,
+    });
+  }, 45000);
+
+  it.each([AttendanceStatus.WEEKEND, AttendanceStatus.HOLIDAY] as const)(
+    "reverts cancelled system leave to %s when the calendar changes",
+    async (status) => {
+      const applicant = await createApplicant(`cancel-${status}`);
+      const hr = await createApplicant(
+        `cancel-${status}-hr`,
+        [],
+        Role.HR_ADMIN,
+      );
+      const manager = await createApplicant(
+        `cancel-${status}-manager`,
+        [],
+        Role.MANAGER,
+      );
+      await db.employee.update({
+        where: { id: applicant.employeeId },
+        data: { managerId: manager.employeeId },
+      });
+      const date =
+        status === AttendanceStatus.WEEKEND ? "2098-12-27" : "2098-12-28";
+      const { id } = await applyLeave(
+        applicant,
+        { ...crossYear, startDate: date, endDate: date },
+        db,
+        now,
+      );
+      await reviewLeaveRequest(
+        hr,
+        { requestId: id, stage: "hr", decision: "approve" },
+        db,
+        now,
+      );
+      await reviewLeaveRequest(
+        manager,
+        { requestId: id, stage: "manager", decision: "approve" },
+        db,
+        now,
+      );
+      const where = {
+        employeeId: applicant.employeeId,
+        attendanceDate: new Date(date),
+      };
+      await expect(
+        db.attendanceRecord.findFirst({ where }),
+      ).resolves.toMatchObject({ status: AttendanceStatus.ON_LEAVE });
+      const shift = await db.shift.findUniqueOrThrow({
+        where: { id: shiftId },
+      });
+      if (status === AttendanceStatus.WEEKEND) {
+        await db.shift.update({
+          where: { id: shiftId },
+          data: { defaultOffDays: [getDhakaDayOfWeek(date)] },
+        });
+      } else {
+        const holiday = await db.publicHoliday.create({
+          data: {
+            name: `Cancellation ${tag}`,
+            date: new Date(date),
+            year: 2098,
+          },
+        });
+        holidayIds.push(holiday.id);
+      }
+      try {
+        await cancelLeaveRequest(
+          hr,
+          { requestId: id, reason: "Schedule changed" },
+          db,
+          now,
+        );
+        await expect(
+          db.attendanceRecord.findFirst({ where }),
+        ).resolves.toMatchObject({ status, checkInAt: null, checkOutAt: null });
+      } finally {
+        if (status === AttendanceStatus.WEEKEND)
+          await db.shift.update({
+            where: { id: shiftId },
+            data: { defaultOffDays: shift.defaultOffDays },
+          });
+      }
+    },
+    45000,
+  );
 
   it("reopens holiday slots, repeats HR review and posts the revised reservation on approval", async () => {
     const employee = await createApplicant("recalculate");

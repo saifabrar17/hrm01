@@ -114,7 +114,10 @@ function LeaveRequestFields({ pending }: { pending: boolean }) {
 
 export function LeaveRequestForm() {
   const [state, submitAction, pending] = useActionState(
-    applyLeaveAction,
+    async (previous: LeaveFormState, form: FormData) => {
+      const result = await applyLeaveAction(previous, form);
+      return result.ok ? result : { ...result, formKey: previous.formKey };
+    },
     initialState,
   );
   return (

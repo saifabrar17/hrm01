@@ -22,7 +22,7 @@
 | 10  | `LeavePolicyConfig`        | Leave         | Wave 1 | Yearly/global configurable leave & grace-time parameters (quotas, EL cap `40`, Comp-Off `15` days).        |
 | 11  | `LeaveBalance`             | Leave         | Wave 1 | Materialized balance summary per employee, leave year, and leave type for fast reads.                      |
 | 12  | `LeaveLedgerEntry`         | Leave         | Wave 1 | Immutable append-only audit ledger for every accrual, deduction, LWP, expiry, and rollover.                |
-| 13  | `LeaveRequest`             | Leave         | Wave 1 | Leave applications with 2-stage approval (`HR Admin` → `Direct Supervisor`) and rejection reasons.         |
+| 13  | `LeaveRequest`             | Leave         | Wave 1 | Leave applications with two-stage approval (HR → eligible assigned reviewer) and rejection reasons.        |
 | 14  | `AuditLog`                 | Cross-cutting | Wave 1 | Immutable security & compliance log for role changes, salary updates, overrides, and status transitions.   |
 | 15  | `ShiftRosterAssignment`    | Attendance    | Wave 2 | Date-ranged roster assignments and custom weekly off-days for rostered employees.                          |
 | 16  | `AttendanceRegularization` | Attendance    | Wave 2 | Employee requests to correct missed punches or waive late status (reversing CL/LWP penalty).               |
@@ -336,9 +336,9 @@ erDiagram
   - `recalculationRequired` (`Boolean`, default `false`)
   - `createdAt`, `updatedAt`
 - **Relations:** Belongs to `Employee`, optional `hrReviewer` (`User`), optional `managerReviewer` (`User`).
-- **Unique Constraints:** None (overlap checks handled transactionally in `leave/service.ts`).
+- **Unique constraints:** `(id, employeeId)` ties each slot to its request and employee. The partial unique slot index covers `(employeeId, date, half)` where `releasedAt IS NULL`. See [Leave data model](LEAVE.md#leave-data-model).
 - **Indexes:** `(employeeId, status, startDate, endDate)` for overlap checks; `(status, createdAt)` for HR & Manager approval queues.
-- **Why:** Models the exact 2-stage workflow (`PENDING_HR` → `PENDING_MANAGER` → `APPROVED`/`REJECTED`) with separate reviewer timestamps and mandatory rejection comments. Enforces one active pending request (`PENDING_HR` or `PENDING_MANAGER`) per employee at a time, and supports dual-year `LeaveBalance` / `LeaveLedgerEntry` deductions when a request spans Dec 31 → Jan 1.
+- **Why:** Models the two-stage workflow (`PENDING_HR` → `PENDING_MANAGER` → `APPROVED` or `REJECTED`) with separate reviewers and rejection reasons. Non-overlapping pending requests can coexist. For a cross-year request, each slot charges its own year.
 
 ### 3.16 `CompOffRequest` (Leave)
 
@@ -419,9 +419,9 @@ erDiagram
 
 1. **Available Balance Formula & Atomic Reservation:**
    $$\text{Available} = \text{entitled} + \text{carriedForward} + \text{accrued} - \text{used} - \text{pending} - \text{expired}$$
-   - On submission (`PENDING_HR`): increments `LeaveBalance.pending` inside a Prisma `$transaction` using a conditional update (`available >= requestedDays`) so concurrent submissions cannot overspend the balance. Also enforces that an employee cannot submit a new `LeaveRequest` while they already have a `PENDING_HR` or `PENDING_MANAGER` request.
-   - On rejection or cancellation: decrements `pending` (`LEAVE_RESTORE`).
-   - On Stage 2 approval (`Direct Supervisor`, falling back to `Department.headEmployeeId` if `managerId` is unset): moves `pending` to `used` (`LEAVE_DEDUCTION`).
+   - Submission reserves each charged year in a serializable transaction. An active slot is unique across leave types, and non-overlapping requests can coexist.
+   - Rejection or pending cancellation releases `pending` (`LEAVE_RELEASE`). Approved cancellation restores `used` (`LEAVE_RESTORE`).
+   - Stage two moves `pending` to `used` (`LEAVE_DEDUCTION`). The eligible assigned reviewer is selected from the direct manager or department head, with HR reassignment and an audited Super Admin override.
    - Requests spanning Dec 31 → Jan 1 split deductions across both `leaveYear` `LeaveBalance` rows and write separate `LeaveLedgerEntry` records per year.
 2. **Pro-Rata on Joining (Probation & Permanent):**
    - Joining on/before the 15th counts `1.0` month; joining after the 15th counts `0.5` month.
@@ -442,8 +442,7 @@ erDiagram
 
 ### 4.6 Weekends (Friday/Saturday) & Public Holidays Handling
 
-- **Weekend Determination:** For any date `D`, the service resolves the employee's active `ShiftRosterAssignment` (if any) or `Employee.defaultShift`:
-  - Uses `customOffDays` if set, otherwise `Shift.defaultOffDays` (default `[5, 6]` = Friday & Saturday).
+- **Weekend determination:** Wave 1 uses `Employee.defaultShift.defaultOffDays`, typically Friday and Saturday. Rotating roster support is deferred.
 - **Public Holidays:** Checked against `PublicHoliday` where `date = D` and `isActive = true`.
 - **Leave Day Calculation:**
   - **Casual, Earned, Compensatory:** Skip any date `D` that is a weekend/off-day or an active `PublicHoliday`.
@@ -469,5 +468,5 @@ erDiagram
 1. **`CompOffRequest` Approval:** Uses **2-stage approval** (`HR Admin → Direct Supervisor`), matching `LeaveRequest`.
 2. **Stage 2 Approver:** Routes to the employee's **Direct Supervisor** (`Employee.managerId`), with `Department.headEmployeeId` as fallback if unset.
 3. **Year-End Spanning Requests:** Allowed in a single `LeaveRequest`; deductions split across the old and new `leaveYear` `LeaveBalance` and `LeaveLedgerEntry` rows.
-4. **Concurrency-Safe Balance Reservation:** `LeaveBalance.pending` is reserved on submit via a transactional conditional update (`available >= requestedDays`), released on reject/cancel, and moved to `used` on final approval.
-5. **Single Pending Request & Sandwich Scope:** Employees cannot submit a new `LeaveRequest` while another request is `PENDING_HR` or `PENDING_MANAGER`. Sick Leave sandwiching applies within a single request (cross-request sandwiching is a documented limitation for manual HR adjustment).
+4. **Concurrency-safe balance reservation:** A serializable transaction checks available days and reserves `LeaveBalance.pending`, releases it on pending rejection or cancellation, or moves it to `used` on final approval.
+5. **Occupied Slots & Sandwich Scope:** Multiple non-overlapping pending requests are allowed. Sick Leave sandwiching applies within a single request.

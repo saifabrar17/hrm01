@@ -123,10 +123,10 @@ All role-to-permission mappings live in `src/modules/auth/permissions.ts` (no sc
 | `attendance:read`           | Attendance logs & reports                                                                              |     `all`     |     `all`     |        `team`        |        `own`        |
 | `attendance:override`       | Manual HR attendance override                                                                          |      Yes      |      Yes      |          -           |          -          |
 | `leave:apply`               | Submit/cancel own leave                                                                                |     `own`     |     `own`     |        `own`         |        `own`        |
-| `leave:read`                | Leave requests & balances                                                                              |     `all`     |     `all`     |        `team`        |        `own`        |
+| `leave:read`                | My Leave requests and balances. Approval queues use their own permissions.                             |     `own`     |     `own`     |        `own`         |        `own`        |
 | `leave:approve_hr`          | Stage 1 approval (or `SUPER_ADMIN` override); **never own request**                                    |      Yes      |      Yes      |          -           |          -          |
 | `leave:approve_manager`     | Stage 2 approval: **actor is `assignedApproverId`** (or `SUPER_ADMIN` override); **never own request** |      Yes      |       -       |      `assigned`      |          -          |
-| `leave:policy_write`        | Public holidays, quotas, manual balance adj.                                                           |      Yes      |      Yes      |          -           |          -          |
+| `leave:policy_write`        | Year-end leave rollover and reconciliation                                                             |      Yes      |      Yes      |          -           |          -          |
 
 ---
 

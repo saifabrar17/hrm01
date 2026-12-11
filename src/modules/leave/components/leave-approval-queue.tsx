@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/card";
 import { formatDhakaDate, toDhakaDateString } from "@/modules/attendance/time";
 import type { AuthUser } from "@/modules/auth/scope";
+import { hasPermission } from "@/modules/auth/permissions";
 import {
   LeaveCancellationForm,
   LeaveCorrectionForm,
@@ -94,6 +95,11 @@ export async function LeaveApprovalQueue({
             ? "Review new requests before they go to a second reviewer."
             : "Review requests that have passed HR review."}
         </p>
+        {hr && hasPermission(actor.role, "leave:policy_write") && (
+          <Link href="/leave/rollover" className="text-sm underline">
+            Year-end leave rollover
+          </Link>
+        )}
       </div>
 
       {queue.requests.length === 0 ? (

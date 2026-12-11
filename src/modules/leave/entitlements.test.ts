@@ -1,8 +1,9 @@
-import { EmploymentType, Prisma } from "@prisma/client";
+import { EmploymentType, LedgerEntryType, Prisma } from "@prisma/client";
 import { expect, it } from "vitest";
 import {
   completedEarnedMonths,
   proRataLeaveQuota,
+  unpaidEarnedMonths,
 } from "@/modules/leave/entitlements";
 
 it("pro-rates the joining month using the 15th cutoff and rounds to half-days", () => {
@@ -30,6 +31,51 @@ it("pro-rates the joining month using the 15th cutoff and rounds to half-days", 
   expect(
     proRataLeaveQuota(new Date("2026-07-16"), 2027, quota).toString(),
   ).toBe("12");
+});
+
+it("does not re-credit completed months covered by a positive imported opening accrual", () => {
+  const tenure = {
+    id: "tenure",
+    employeeId: "employee",
+    joiningDate: new Date("2026-01-01"),
+    confirmationDate: null,
+    exitDate: null,
+    employmentTypeAtStart: EmploymentType.PERMANENT,
+  };
+  expect(
+    unpaidEarnedMonths(tenure, 2026, new Date("2026-12-01"), [
+      {
+        referenceId: "initial",
+        entryType: LedgerEntryType.OPENING_BALANCE,
+        openingBalance: { accrued: "8.00" },
+        createdAt: new Date("2026-09-15"),
+      },
+    ]),
+  ).toEqual(["employee:2026-09", "employee:2026-10", "employee:2026-11"]);
+});
+
+it("does not accrue through an inactive gap between permanent tenures", () => {
+  const prior = {
+    id: "before",
+    employeeId: "employee",
+    joiningDate: new Date("2026-01-01"),
+    confirmationDate: null,
+    exitDate: new Date("2026-03-10"),
+    employmentTypeAtStart: EmploymentType.PERMANENT,
+  };
+  const rehire = {
+    ...prior,
+    id: "after",
+    joiningDate: new Date("2026-06-01"),
+    exitDate: null,
+  };
+  const asOf = new Date("2026-07-01");
+  expect(
+    [
+      ...completedEarnedMonths(prior, 2026, asOf),
+      ...completedEarnedMonths(rehire, 2026, asOf),
+    ].map(({ start }) => start.getUTCMonth() + 1),
+  ).toEqual([1, 2, 6]);
 });
 
 it("accrues only full confirmed months within the tenure at the Dhaka month boundary", () => {

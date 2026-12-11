@@ -808,6 +808,23 @@ export async function createEmployee(
     : new ConflictError("Could not generate a unique employee code.");
 }
 
+async function requireAnotherActiveSuperAdmin(
+  tx: Prisma.TransactionClient,
+  userId: string,
+) {
+  const other = await tx.user.findFirst({
+    where: {
+      id: { not: userId },
+      role: Role.SUPER_ADMIN,
+      isActive: true,
+      OR: [{ employee: null }, { employee: { status: EmployeeStatus.ACTIVE } }],
+    },
+    select: { id: true },
+  });
+  if (!other)
+    throw new ConflictError("The last active Super Admin must remain active.");
+}
+
 export async function updateEmployee(
   actor: AuthUser,
   rawInput: UpdateEmployeeInput,
@@ -825,7 +842,7 @@ export async function updateEmployee(
       const existing = await tx.employee.findUnique({
         where: { id: input.id },
         include: {
-          user: { select: { id: true, role: true } },
+          user: { select: { id: true, role: true, isActive: true } },
         },
       });
 
@@ -889,6 +906,13 @@ export async function updateEmployee(
           throw new ForbiddenError(
             "You do not have permission to change this user's role.",
           );
+        }
+        if (
+          existing.user.role === Role.SUPER_ADMIN &&
+          existing.user.isActive &&
+          existing.status === EmployeeStatus.ACTIVE
+        ) {
+          await requireAnotherActiveSuperAdmin(tx, existing.user.id);
         }
       }
 
@@ -1158,7 +1182,7 @@ export async function deactivateEmployee(
           userId: true,
           currentJoiningDate: true,
           confirmationDate: true,
-          user: { select: { role: true } },
+          user: { select: { id: true, role: true, isActive: true } },
         },
       });
 
@@ -1175,6 +1199,9 @@ export async function deactivateEmployee(
       }
       if (existing.status === EmployeeStatus.INACTIVE) {
         throw new ConflictError("Employee is already inactive.");
+      }
+      if (existing.user?.role === Role.SUPER_ADMIN && existing.user.isActive) {
+        await requireAnotherActiveSuperAdmin(tx, existing.user.id);
       }
 
       if (
