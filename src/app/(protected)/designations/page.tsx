@@ -1,3 +1,4 @@
+import { PageHeader } from "@/components/ui/page-header";
 import { requirePageUser } from "@/modules/auth/dal";
 import { hasPermission } from "@/modules/auth/permissions";
 import { DesignationsManager } from "@/modules/departments/components/designations-manager";
@@ -12,12 +13,10 @@ export default async function DesignationsPage() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Designations</h1>
-        <p className="text-muted-foreground text-sm">
-          Manage standardized job titles and grades.
-        </p>
-      </div>
+      <PageHeader
+        title="Designations"
+        description="Manage standardized job titles and grades."
+      />
 
       <DesignationsManager designations={designations} canWrite={canWrite} />
     </div>

@@ -1,4 +1,6 @@
 import { notFound } from "next/navigation";
+import { EmptyState } from "@/components/ui/empty-state";
+import { PageHeader } from "@/components/ui/page-header";
 import {
   StatusBadge,
   attendanceStatusTone,
@@ -75,32 +77,27 @@ export default async function TeamAttendancePage({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            Team Attendance
-          </h1>
-          <p className="text-muted-foreground text-sm">
-            Direct reports and headed department members (Asia/Dhaka).
-          </p>
-        </div>
-
-        <form method="GET" className="flex flex-wrap items-center gap-2">
-          <label htmlFor="month" className="text-sm font-medium">
-            Month
-          </label>
-          <Input
-            id="month"
-            name="month"
-            type="month"
-            defaultValue={data.month}
-            className="w-44"
-          />
-          <Button type="submit" variant="outline" size="sm">
-            Apply
-          </Button>
-        </form>
-      </div>
+      <PageHeader
+        title="Team Attendance"
+        description="Direct reports and headed department members (Asia/Dhaka)."
+        action={
+          <form method="GET" className="flex flex-wrap items-center gap-2">
+            <label htmlFor="month" className="text-sm font-medium">
+              Month
+            </label>
+            <Input
+              id="month"
+              name="month"
+              type="month"
+              defaultValue={data.month}
+              className="w-44"
+            />
+            <Button type="submit" variant="outline" size="sm">
+              Apply
+            </Button>
+          </form>
+        }
+      />
 
       {filterError ? (
         <div
@@ -119,32 +116,29 @@ export default async function TeamAttendancePage({
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="rounded-md border">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Employee</TableHead>
-                  <TableHead>Department</TableHead>
-                  <TableHead>Present</TableHead>
-                  <TableHead>Late</TableHead>
-                  <TableHead>Half-Day</TableHead>
-                  <TableHead>Absent</TableHead>
-                  <TableHead>Missing Out</TableHead>
-                  <TableHead>Worked</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {data.members.length === 0 ? (
+          {data.members.length === 0 ? (
+            <EmptyState
+              variant="no-data"
+              title="No team members found"
+              description="Direct reports and headed department members will appear here."
+            />
+          ) : (
+            <div className="rounded-md border">
+              <Table aria-label="Team monthly attendance summary">
+                <TableHeader>
                   <TableRow>
-                    <TableCell
-                      colSpan={8}
-                      className="text-muted-foreground py-6 text-center text-sm"
-                    >
-                      No team members found.
-                    </TableCell>
+                    <TableHead scope="col">Employee</TableHead>
+                    <TableHead scope="col">Department</TableHead>
+                    <TableHead scope="col">Present</TableHead>
+                    <TableHead scope="col">Late</TableHead>
+                    <TableHead scope="col">Half-Day</TableHead>
+                    <TableHead scope="col">Absent</TableHead>
+                    <TableHead scope="col">Missing Out</TableHead>
+                    <TableHead scope="col">Worked</TableHead>
                   </TableRow>
-                ) : (
-                  data.members.map(({ employee, summary }) => (
+                </TableHeader>
+                <TableBody>
+                  {data.members.map(({ employee, summary }) => (
                     <TableRow key={employee.id}>
                       <TableCell className="font-medium">
                         {employee.employeeCode} · {employee.firstName}{" "}
@@ -158,11 +152,11 @@ export default async function TeamAttendancePage({
                       <TableCell>{summary.incompleteCount}</TableCell>
                       <TableCell>{summary.totalWorkedHours}h</TableCell>
                     </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </div>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
         </CardContent>
       </Card>
 

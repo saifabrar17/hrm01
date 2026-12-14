@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AttendanceStatus } from "@prisma/client";
+import { PageHeader } from "@/components/ui/page-header";
 import {
   StatusBadge,
   attendanceStatusTone,
@@ -127,20 +128,15 @@ export default async function CompanyAttendancePage({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            Company Attendance
-          </h1>
-          <p className="text-muted-foreground text-sm">
-            Company-wide attendance logs (max 92 days per query, Asia/Dhaka).
-          </p>
-        </div>
-
-        {canOverride && employeeOptions.length > 0 ? (
-          <OverrideAttendanceButton employees={employeeOptions} />
-        ) : null}
-      </div>
+      <PageHeader
+        title="Company Attendance"
+        description="Company-wide attendance logs (max 92 days per query, Asia/Dhaka)."
+        action={
+          canOverride && employeeOptions.length > 0 ? (
+            <OverrideAttendanceButton employees={employeeOptions} />
+          ) : null
+        }
+      />
 
       {canOverride ? (
         <FinalizeAttendanceControl defaultDate={yesterdayDhaka} />

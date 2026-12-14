@@ -1,4 +1,5 @@
 import { AttendanceStatus } from "@prisma/client";
+import { PageHeader } from "@/components/ui/page-header";
 import {
   StatusBadge,
   attendanceStatusTone,
@@ -93,32 +94,27 @@ export default async function MyAttendancePage({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            My Attendance
-          </h1>
-          <p className="text-muted-foreground text-sm">
-            All dates and times are displayed in Asia/Dhaka (UTC+6).
-          </p>
-        </div>
-
-        <form method="GET" className="flex items-center gap-2">
-          <label htmlFor="month" className="text-sm font-medium">
-            Month
-          </label>
-          <Input
-            id="month"
-            name="month"
-            type="month"
-            defaultValue={data.month}
-            className="w-44"
-          />
-          <Button type="submit" variant="outline" size="sm">
-            Apply
-          </Button>
-        </form>
-      </div>
+      <PageHeader
+        title="My Attendance"
+        description="All dates and times are displayed in Asia/Dhaka (UTC+6)."
+        action={
+          <form method="GET" className="flex flex-wrap items-center gap-2">
+            <label htmlFor="month" className="text-sm font-medium">
+              Month
+            </label>
+            <Input
+              id="month"
+              name="month"
+              type="month"
+              defaultValue={data.month}
+              className="w-44"
+            />
+            <Button type="submit" variant="outline" size="sm">
+              Apply
+            </Button>
+          </form>
+        }
+      />
 
       <MyAttendancePunchCard
         punchState={data.punchState}

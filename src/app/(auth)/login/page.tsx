@@ -1,10 +1,15 @@
 import { Building2 } from "lucide-react";
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/modules/auth/dal";
 import { LoginForm } from "@/modules/auth/components/login-form";
 import { sanitizeRedirectPath } from "@/modules/auth/schemas";
 
 export const instant = false;
+
+export const metadata: Metadata = {
+  title: "Sign in",
+};
 
 export default async function LoginPage({
   searchParams,

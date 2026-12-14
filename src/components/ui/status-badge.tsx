@@ -1,4 +1,8 @@
-import type { AttendanceStatus, LeaveRequestStatus } from "@prisma/client";
+import type {
+  AttendanceStatus,
+  EmployeeStatus,
+  LeaveRequestStatus,
+} from "@prisma/client";
 import { CircleAlert, CircleCheck, CircleX, Info } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -10,6 +14,11 @@ const variants = {
 } as const;
 
 type StatusTone = keyof typeof variants;
+
+export const employeeStatusTone = {
+  ACTIVE: "success",
+  INACTIVE: "info",
+} as const satisfies Record<EmployeeStatus, StatusTone>;
 
 export const attendanceStatusTone = {
   PRESENT: "success",

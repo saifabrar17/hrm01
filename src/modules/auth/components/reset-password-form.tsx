@@ -29,7 +29,11 @@ export function ResetPasswordForm({ token }: { token: string }) {
   return (
     <Card className="w-full max-w-md">
       <CardHeader>
-        <CardTitle>Reset password</CardTitle>
+        <CardTitle>
+          <h1 className="text-2xl font-semibold tracking-tight">
+            Reset password
+          </h1>
+        </CardTitle>
         <CardDescription>
           Choose a new password (minimum 10 characters, maximum 72 bytes).
         </CardDescription>

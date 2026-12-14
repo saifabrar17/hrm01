@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import {
   Card,
@@ -9,6 +10,10 @@ import {
 import { ResetPasswordForm } from "@/modules/auth/components/reset-password-form";
 
 export const instant = false;
+
+export const metadata: Metadata = {
+  title: "Reset password",
+};
 
 export default async function ResetPasswordPage({
   searchParams,
@@ -23,7 +28,11 @@ export default async function ResetPasswordPage({
       <main className="bg-muted/30 flex min-h-screen items-center justify-center p-4">
         <Card className="w-full max-w-md">
           <CardHeader>
-            <CardTitle>Invalid reset link</CardTitle>
+            <CardTitle>
+              <h1 className="text-2xl font-semibold tracking-tight">
+                Invalid reset link
+              </h1>
+            </CardTitle>
             <CardDescription>
               The password reset token is missing or invalid.
             </CardDescription>

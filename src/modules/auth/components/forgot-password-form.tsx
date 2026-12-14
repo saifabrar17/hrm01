@@ -29,7 +29,11 @@ export function ForgotPasswordForm() {
   return (
     <Card className="w-full max-w-md">
       <CardHeader>
-        <CardTitle>Forgot password</CardTitle>
+        <CardTitle>
+          <h1 className="text-2xl font-semibold tracking-tight">
+            Forgot password
+          </h1>
+        </CardTitle>
         <CardDescription>
           Enter your work email and we will send a password reset link.
         </CardDescription>

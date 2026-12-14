@@ -1,8 +1,9 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { DataTable } from "@/components/ui/data-table";
 import {
   Dialog,
   DialogContent,
@@ -12,10 +13,11 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { StatusBadge } from "@/components/ui/status-badge";
 import {
-  Table,
   TableBody,
   TableCell,
   TableHead,
@@ -46,7 +48,11 @@ export function DesignationsManager({
   const [showArchived, setShowArchived] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [editing, setEditing] = useState<DesignationRow | null>(null);
+  const [archiveTarget, setArchiveTarget] = useState<DesignationRow | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
   const visibleDesignations = showArchived
@@ -79,11 +85,19 @@ export function DesignationsManager({
 
   function handleArchiveToggle(desig: DesignationRow) {
     setError(null);
+    setArchiveError(null);
     startTransition(async () => {
       const res = await setDesignationArchiveAction(desig.id, !desig.isActive);
       if (!res.ok) {
-        setError(res.error ?? "Failed to update archive status.");
+        const message = res.error ?? "Failed to update archive status.";
+        if (desig.isActive) {
+          setArchiveError(message);
+        } else {
+          setError(message);
+        }
+        return;
       }
+      setArchiveTarget(null);
     });
   }
 
@@ -159,68 +173,103 @@ export function DesignationsManager({
         </div>
       ) : null}
 
-      <div className="rounded-md border">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Title</TableHead>
-              <TableHead>Grade</TableHead>
-              <TableHead>Active Staff</TableHead>
-              <TableHead>Status</TableHead>
+      <DataTable
+        caption="Designations"
+        isEmpty={visibleDesignations.length === 0}
+        emptySlot={
+          <EmptyState
+            variant="no-data"
+            title="No designations found"
+            description={
+              showArchived
+                ? "No designations exist yet."
+                : "No active designations found. Try showing archived designations."
+            }
+          />
+        }
+      >
+        <TableHeader>
+          <TableRow>
+            <TableHead scope="col">Title</TableHead>
+            <TableHead scope="col">Grade</TableHead>
+            <TableHead scope="col">Active Staff</TableHead>
+            <TableHead scope="col">Status</TableHead>
+            {canWrite ? (
+              <TableHead scope="col" className="text-right">
+                Actions
+              </TableHead>
+            ) : null}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {visibleDesignations.map((desig) => (
+            <TableRow key={desig.id}>
+              <TableCell className="font-medium">{desig.title}</TableCell>
+              <TableCell>{desig.grade ?? "—"}</TableCell>
+              <TableCell className="tabular-nums">
+                {desig.activeEmployeeCount}
+              </TableCell>
+              <TableCell>
+                <StatusBadge tone={desig.isActive ? "success" : "info"}>
+                  {desig.isActive ? "Active" : "Archived"}
+                </StatusBadge>
+              </TableCell>
               {canWrite ? (
-                <TableHead className="text-right">Actions</TableHead>
+                <TableCell className="space-x-2 text-right">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setError(null);
+                      setEditing(desig);
+                    }}
+                  >
+                    Edit
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={isPending}
+                    onClick={() => {
+                      if (desig.isActive) {
+                        setArchiveError(null);
+                        setArchiveTarget(desig);
+                      } else {
+                        handleArchiveToggle(desig);
+                      }
+                    }}
+                  >
+                    {desig.isActive ? "Archive" : "Restore"}
+                  </Button>
+                </TableCell>
               ) : null}
             </TableRow>
-          </TableHeader>
-          <TableBody>
-            {visibleDesignations.length === 0 ? (
-              <TableRow>
-                <TableCell
-                  colSpan={canWrite ? 5 : 4}
-                  className="text-muted-foreground text-center"
-                >
-                  No designations found.
-                </TableCell>
-              </TableRow>
-            ) : (
-              visibleDesignations.map((desig) => (
-                <TableRow key={desig.id}>
-                  <TableCell className="font-medium">{desig.title}</TableCell>
-                  <TableCell>{desig.grade ?? "—"}</TableCell>
-                  <TableCell>{desig.activeEmployeeCount}</TableCell>
-                  <TableCell>
-                    <Badge variant={desig.isActive ? "default" : "secondary"}>
-                      {desig.isActive ? "Active" : "Archived"}
-                    </Badge>
-                  </TableCell>
-                  {canWrite ? (
-                    <TableCell className="space-x-2 text-right">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => {
-                          setError(null);
-                          setEditing(desig);
-                        }}
-                      >
-                        Edit
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={isPending}
-                        onClick={() => handleArchiveToggle(desig)}
-                      >
-                        {desig.isActive ? "Archive" : "Restore"}
-                      </Button>
-                    </TableCell>
-                  ) : null}
-                </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
-      </div>
+          ))}
+        </TableBody>
+      </DataTable>
+
+      <ConfirmDialog
+        open={Boolean(archiveTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setArchiveError(null);
+            setArchiveTarget(null);
+          }
+        }}
+        title={
+          archiveTarget
+            ? `Archive ${archiveTarget.title}?`
+            : "Archive designation?"
+        }
+        description="Archived designations are hidden from default selection lists. Active employees must be reassigned first."
+        confirmLabel="Archive designation"
+        variant="destructive"
+        pending={isPending}
+        error={archiveError}
+        onConfirm={() => {
+          if (archiveTarget) handleArchiveToggle(archiveTarget);
+        }}
+      />
 
       {editing ? (
         <Dialog

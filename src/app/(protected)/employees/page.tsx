@@ -1,10 +1,12 @@
 import Link from "next/link";
 import { Role } from "@prisma/client";
-import { StatusBadge } from "@/components/ui/status-badge";
+import { DataTable } from "@/components/ui/data-table";
+import { EmptyState } from "@/components/ui/empty-state";
+import { PageHeader } from "@/components/ui/page-header";
+import { StatusBadge, employeeStatusTone } from "@/components/ui/status-badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
-  Table,
   TableBody,
   TableCell,
   TableHead,
@@ -73,213 +75,238 @@ export default async function EmployeesPage({
     return `/employees?${sp.toString()}`;
   };
 
+  const hasActiveFilters = Boolean(
+    queryInput.search ||
+    queryInput.departmentId ||
+    (isAdmin &&
+      (queryInput.status || queryInput.employmentType || queryInput.managerId)),
+  );
+
   return (
     <div className="mx-auto max-w-6xl space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Employees</h1>
-          <p className="text-muted-foreground text-sm">
-            {isAdmin
-              ? "Search, filter, and browse all employee records."
-              : "Company employee directory."}
-          </p>
-        </div>
-        {canWrite ? (
-          <Link
-            href="/employees/new"
-            className={buttonVariants({ size: "lg" })}
-          >
-            New Employee
-          </Link>
-        ) : null}
-      </div>
+      <PageHeader
+        title="Employees"
+        description={
+          isAdmin
+            ? "Search, filter, and browse all employee records."
+            : "Company employee directory."
+        }
+        action={
+          canWrite ? (
+            <Link
+              href="/employees/new"
+              className={buttonVariants({ size: "lg" })}
+            >
+              New Employee
+            </Link>
+          ) : null
+        }
+      />
 
-      <form
-        key={JSON.stringify(queryInput)}
-        method="GET"
-        action="/employees"
-        className="flex flex-wrap items-end gap-3 rounded-md border p-4"
-      >
-        <div className="min-w-48 flex-1 space-y-1">
-          <label htmlFor="search" className="text-xs font-medium">
-            Search
-          </label>
-          <Input
-            id="search"
-            name="search"
-            placeholder="Name, code, or email"
-            defaultValue={queryInput.search ?? ""}
-          />
-        </div>
+      <DataTable
+        caption="Employee directory"
+        isEmpty={result.items.length === 0}
+        filterSlot={
+          <search>
+            <form
+              key={JSON.stringify(queryInput)}
+              method="GET"
+              action="/employees"
+              className="bg-card flex flex-wrap items-end gap-3 rounded-xl border p-4"
+            >
+              <div className="min-w-48 flex-1 space-y-1">
+                <label htmlFor="search" className="text-xs font-medium">
+                  Search
+                </label>
+                <Input
+                  id="search"
+                  name="search"
+                  placeholder="Name, code, or email"
+                  defaultValue={queryInput.search ?? ""}
+                />
+              </div>
 
-        <div className="space-y-1">
-          <label htmlFor="departmentId" className="text-xs font-medium">
-            Department
-          </label>
-          <select
-            id="departmentId"
-            name="departmentId"
-            defaultValue={queryInput.departmentId ?? ""}
-            className="border-input bg-background flex h-9 rounded-md border px-3 py-1 text-sm"
-          >
-            <option value="">All Departments</option>
-            {departments.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {isAdmin ? (
-          <>
-            <div className="space-y-1">
-              <label htmlFor="status" className="text-xs font-medium">
-                Status
-              </label>
-              <select
-                id="status"
-                name="status"
-                defaultValue={queryInput.status ?? ""}
-                className="border-input bg-background flex h-9 rounded-md border px-3 py-1 text-sm"
-              >
-                <option value="">All Statuses</option>
-                <option value="ACTIVE">Active</option>
-                <option value="INACTIVE">Inactive</option>
-              </select>
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="employmentType" className="text-xs font-medium">
-                Employment Type
-              </label>
-              <select
-                id="employmentType"
-                name="employmentType"
-                defaultValue={queryInput.employmentType ?? ""}
-                className="border-input bg-background flex h-9 rounded-md border px-3 py-1 text-sm"
-              >
-                <option value="">All Types</option>
-                <option value="PROBATION">Probation</option>
-                <option value="PERMANENT">Permanent</option>
-              </select>
-            </div>
-          </>
-        ) : null}
-
-        <div className="space-y-1">
-          <label htmlFor="sortBy" className="text-xs font-medium">
-            Sort By
-          </label>
-          <select
-            id="sortBy"
-            name="sortBy"
-            defaultValue={queryInput.sortBy ?? "employeeCode"}
-            className="border-input bg-background flex h-9 rounded-md border px-3 py-1 text-sm"
-          >
-            <option value="employeeCode">Employee Code</option>
-            <option value="name">Name</option>
-            <option value="department">Department</option>
-            <option value="currentJoiningDate">Joining Date</option>
-            <option value="status">Status</option>
-          </select>
-        </div>
-
-        <div className="space-y-1">
-          <label htmlFor="sortDir" className="text-xs font-medium">
-            Order
-          </label>
-          <select
-            id="sortDir"
-            name="sortDir"
-            defaultValue={queryInput.sortDir ?? "asc"}
-            className="border-input bg-background flex h-9 rounded-md border px-3 py-1 text-sm"
-          >
-            <option value="asc">Asc</option>
-            <option value="desc">Desc</option>
-          </select>
-        </div>
-
-        <Button type="submit">Apply</Button>
-      </form>
-
-      <div className="rounded-md border">
-        <Table aria-label="Employees">
-          <TableHeader>
-            <TableRow>
-              <TableHead>Code</TableHead>
-              <TableHead>Name</TableHead>
-              <TableHead>Work Email</TableHead>
-              <TableHead>Department</TableHead>
-              <TableHead>Designation</TableHead>
-              <TableHead>Status</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {result.items.length === 0 ? (
-              <TableRow>
-                <TableCell
-                  colSpan={6}
-                  className="text-muted-foreground text-center"
+              <div className="space-y-1">
+                <label htmlFor="departmentId" className="text-xs font-medium">
+                  Department
+                </label>
+                <select
+                  id="departmentId"
+                  name="departmentId"
+                  defaultValue={queryInput.departmentId ?? ""}
+                  className="border-input bg-background flex h-9 rounded-md border px-3 py-1 text-sm"
                 >
-                  No employees found.
-                </TableCell>
-              </TableRow>
-            ) : (
-              result.items.map((emp) => (
-                <TableRow key={emp.id}>
-                  <TableCell className="font-mono text-xs">
-                    {emp.employeeCode}
-                  </TableCell>
-                  <TableCell className="font-medium">
-                    <Link
-                      href={`/employees/${emp.id}`}
-                      className="hover:underline"
-                    >
-                      {emp.firstName} {emp.lastName}
-                    </Link>
-                  </TableCell>
-                  <TableCell>{emp.workEmail}</TableCell>
-                  <TableCell>{emp.department.name}</TableCell>
-                  <TableCell>{emp.designation.title}</TableCell>
-                  <TableCell>
-                    <StatusBadge
-                      tone={emp.status === "ACTIVE" ? "success" : "info"}
-                    >
-                      {emp.status}
-                    </StatusBadge>
-                  </TableCell>
-                </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
-      </div>
+                  <option value="">All Departments</option>
+                  {departments.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-      <div className="flex items-center justify-between text-sm">
-        <p className="text-muted-foreground">
-          Showing page {result.page} of {result.totalPages} ({result.total}{" "}
-          total)
-        </p>
-        <div className="flex gap-2">
-          {result.page > 1 ? (
-            <Link
-              href={buildPageHref(result.page - 1)}
-              className="hover:bg-muted rounded-md border px-3 py-1.5"
-            >
-              Previous
-            </Link>
-          ) : null}
-          {result.page < result.totalPages ? (
-            <Link
-              href={buildPageHref(result.page + 1)}
-              className="hover:bg-muted rounded-md border px-3 py-1.5"
-            >
-              Next
-            </Link>
-          ) : null}
-        </div>
-      </div>
+              {isAdmin ? (
+                <>
+                  <div className="space-y-1">
+                    <label htmlFor="status" className="text-xs font-medium">
+                      Status
+                    </label>
+                    <select
+                      id="status"
+                      name="status"
+                      defaultValue={queryInput.status ?? ""}
+                      className="border-input bg-background flex h-9 rounded-md border px-3 py-1 text-sm"
+                    >
+                      <option value="">All Statuses</option>
+                      <option value="ACTIVE">Active</option>
+                      <option value="INACTIVE">Inactive</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="employmentType"
+                      className="text-xs font-medium"
+                    >
+                      Employment Type
+                    </label>
+                    <select
+                      id="employmentType"
+                      name="employmentType"
+                      defaultValue={queryInput.employmentType ?? ""}
+                      className="border-input bg-background flex h-9 rounded-md border px-3 py-1 text-sm"
+                    >
+                      <option value="">All Types</option>
+                      <option value="PROBATION">Probation</option>
+                      <option value="PERMANENT">Permanent</option>
+                    </select>
+                  </div>
+                </>
+              ) : null}
+
+              <div className="space-y-1">
+                <label htmlFor="sortBy" className="text-xs font-medium">
+                  Sort By
+                </label>
+                <select
+                  id="sortBy"
+                  name="sortBy"
+                  defaultValue={queryInput.sortBy ?? "employeeCode"}
+                  className="border-input bg-background flex h-9 rounded-md border px-3 py-1 text-sm"
+                >
+                  <option value="employeeCode">Employee Code</option>
+                  <option value="name">Name</option>
+                  <option value="department">Department</option>
+                  <option value="currentJoiningDate">Joining Date</option>
+                  <option value="status">Status</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="sortDir" className="text-xs font-medium">
+                  Order
+                </label>
+                <select
+                  id="sortDir"
+                  name="sortDir"
+                  defaultValue={queryInput.sortDir ?? "asc"}
+                  className="border-input bg-background flex h-9 rounded-md border px-3 py-1 text-sm"
+                >
+                  <option value="asc">Asc</option>
+                  <option value="desc">Desc</option>
+                </select>
+              </div>
+
+              <Button type="submit">Apply</Button>
+            </form>
+          </search>
+        }
+        emptySlot={
+          <EmptyState
+            variant={hasActiveFilters ? "no-matches" : "no-data"}
+            title={
+              hasActiveFilters ? "No matching employees" : "No employees yet"
+            }
+            description={
+              hasActiveFilters
+                ? "Try adjusting or clearing your search and filter criteria."
+                : "Employee records will appear here once added."
+            }
+            action={
+              hasActiveFilters ? (
+                <Link
+                  href="/employees"
+                  className={buttonVariants({ variant: "outline" })}
+                >
+                  Reset filters
+                </Link>
+              ) : null
+            }
+          />
+        }
+        paginationSlot={
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <p className="text-muted-foreground">
+              Showing page {result.page} of {result.totalPages} ({result.total}{" "}
+              total)
+            </p>
+            <div className="flex gap-2">
+              {result.page > 1 ? (
+                <Link
+                  href={buildPageHref(result.page - 1)}
+                  className={buttonVariants({ variant: "outline", size: "sm" })}
+                >
+                  Previous
+                </Link>
+              ) : null}
+              {result.page < result.totalPages ? (
+                <Link
+                  href={buildPageHref(result.page + 1)}
+                  className={buttonVariants({ variant: "outline", size: "sm" })}
+                >
+                  Next
+                </Link>
+              ) : null}
+            </div>
+          </div>
+        }
+      >
+        <TableHeader>
+          <TableRow>
+            <TableHead scope="col">Code</TableHead>
+            <TableHead scope="col">Name</TableHead>
+            <TableHead scope="col">Work Email</TableHead>
+            <TableHead scope="col">Department</TableHead>
+            <TableHead scope="col">Designation</TableHead>
+            <TableHead scope="col">Status</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {result.items.map((emp) => (
+            <TableRow key={emp.id}>
+              <TableCell className="font-mono text-xs">
+                {emp.employeeCode}
+              </TableCell>
+              <TableCell className="font-medium">
+                <Link
+                  href={`/employees/${emp.id}`}
+                  className="text-accent-text hover:underline"
+                >
+                  {emp.firstName} {emp.lastName}
+                </Link>
+              </TableCell>
+              <TableCell>{emp.workEmail}</TableCell>
+              <TableCell>{emp.department.name}</TableCell>
+              <TableCell>{emp.designation.title}</TableCell>
+              <TableCell>
+                <StatusBadge tone={employeeStatusTone[emp.status]}>
+                  {emp.status}
+                </StatusBadge>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </DataTable>
     </div>
   );
 }

@@ -3,15 +3,30 @@
 import { Menu, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 export function WorkspaceMenu({ children }: { children: ReactNode }) {
   const path = usePathname();
   const [openPath, setOpenPath] = useState<string | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const open = openPath === path;
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setOpenPath(null);
+        buttonRef.current?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+
   return (
     <>
       <button
+        ref={buttonRef}
         type="button"
         aria-label={open ? "Close navigation" : "Open navigation"}
         aria-controls="workspace-menu"

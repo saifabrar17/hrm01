@@ -1,6 +1,9 @@
 import { LeaveRequestStatus } from "@prisma/client";
 import { io } from "next/cache";
 import Link from "next/link";
+import { EmptyState } from "@/components/ui/empty-state";
+import { PageHeader } from "@/components/ui/page-header";
+import { StatCard } from "@/components/ui/stat-card";
 import { StatusBadge, leaveStatusTone } from "@/components/ui/status-badge";
 import {
   Card,
@@ -67,7 +70,10 @@ export default async function MyLeavePage({
 
   return (
     <div className="max-w-5xl space-y-6">
-      <h1 className="text-2xl font-semibold tracking-tight">My Leave</h1>
+      <PageHeader
+        title="My Leave"
+        description={`Track your ${year} leave balances and submit or withdraw requests.`}
+      />
       {data ? (
         <>
           <section aria-labelledby="leave-balances" className="space-y-3">
@@ -81,29 +87,26 @@ export default async function MyLeavePage({
                     (row) => row.leaveType === leaveType,
                   );
                   return (
-                    <Card key={leaveType} size="sm">
-                      <CardHeader>
-                        <CardTitle>{leaveTypeLabels[leaveType]}</CardTitle>
-                      </CardHeader>
-                      <CardContent className="space-y-1">
-                        <p className="text-lg font-semibold tabular-nums">
-                          {balance ? formatLeaveDays(balance.available) : "—"}
-                        </p>
-                        {balance && (
-                          <p className="text-muted-foreground text-xs">
-                            Available · {formatLeaveDays(balance.pending)}{" "}
-                            reserved
-                          </p>
-                        )}
-                      </CardContent>
-                    </Card>
+                    <StatCard
+                      key={leaveType}
+                      label={leaveTypeLabels[leaveType]}
+                      value={balance ? formatLeaveDays(balance.available) : "—"}
+                      state={balance ? "default" : "empty"}
+                      detail={
+                        balance
+                          ? `Available · ${formatLeaveDays(balance.pending)} reserved`
+                          : "No balance record"
+                      }
+                    />
                   );
                 })}
               </div>
             ) : (
-              <p className="text-muted-foreground text-sm">
-                No leave balances are available for {year}.
-              </p>
+              <EmptyState
+                variant="no-data"
+                title={`No leave balances for ${year}`}
+                description="Leave balances will appear here once initialized for your tenure."
+              />
             )}
           </section>
 
@@ -179,11 +182,19 @@ export default async function MyLeavePage({
                   </TableBody>
                 </Table>
               ) : (
-                <p className="text-muted-foreground text-sm">
-                  {page === 1
-                    ? "You haven’t submitted any leave requests yet."
-                    : "No requests on this page."}
-                </p>
+                <EmptyState
+                  variant="no-data"
+                  title={
+                    page === 1
+                      ? "No leave requests yet"
+                      : "No requests on this page"
+                  }
+                  description={
+                    page === 1
+                      ? "You haven’t submitted any leave requests yet."
+                      : "Try returning to the first page."
+                  }
+                />
               )}
               {(page > 1 || data.requests.hasNextPage) && (
                 <nav

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { PageHeader } from "@/components/ui/page-header";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { HolidaysManager } from "@/modules/attendance/components/holidays-manager";
@@ -36,51 +37,45 @@ export default async function PublicHolidaysPage({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            Public Holidays
-          </h1>
-          <p className="text-muted-foreground text-sm">
-            Manage annual public holidays (Asia/Dhaka). Changes automatically
-            recalculate un-punched attendance rows.
-          </p>
-        </div>
-
-        <form method="GET" className="flex flex-wrap items-center gap-3">
-          <label htmlFor="year" className="text-sm font-medium">
-            Year
-          </label>
-          <Input
-            id="year"
-            name="year"
-            type="number"
-            min={2000}
-            max={2100}
-            defaultValue={query.year ?? ""}
-            placeholder="All years"
-            className="w-28"
-          />
-          <label className="flex items-center gap-1.5 text-sm">
-            <input
-              type="checkbox"
-              name="includeArchived"
-              value="true"
-              defaultChecked={query.includeArchived}
+      <PageHeader
+        title="Public Holidays"
+        description="Manage annual public holidays (Asia/Dhaka). Changes automatically recalculate un-punched attendance rows."
+        action={
+          <form method="GET" className="flex flex-wrap items-center gap-3">
+            <label htmlFor="year" className="text-sm font-medium">
+              Year
+            </label>
+            <Input
+              id="year"
+              name="year"
+              type="number"
+              min={2000}
+              max={2100}
+              defaultValue={query.year ?? ""}
+              placeholder="All years"
+              className="w-28"
             />
-            Include archived
-          </label>
-          <Button type="submit" variant="outline" size="sm">
-            Apply
-          </Button>
-          <Link
-            href="/attendance/holidays"
-            className={buttonVariants({ variant: "ghost", size: "sm" })}
-          >
-            Reset
-          </Link>
-        </form>
-      </div>
+            <label className="flex items-center gap-1.5 text-sm">
+              <input
+                type="checkbox"
+                name="includeArchived"
+                value="true"
+                defaultChecked={query.includeArchived}
+              />
+              Include archived
+            </label>
+            <Button type="submit" variant="outline" size="sm">
+              Apply
+            </Button>
+            <Link
+              href="/attendance/holidays"
+              className={buttonVariants({ variant: "ghost", size: "sm" })}
+            >
+              Reset
+            </Link>
+          </form>
+        }
+      />
 
       <HolidaysManager
         canManage={hasPermission(user.role, "holidays:manage")}

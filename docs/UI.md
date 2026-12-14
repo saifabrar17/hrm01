@@ -4,7 +4,7 @@ The implemented theme covers public auth pages and the protected HRM portal. A b
 
 **Using the theme.** Open **Settings → Theme / Appearance** in the sidebar. Select a display mode and palette, then choose **Save appearance**. The swatches reflect the selected mode. The login page reads the saved preferences for the same browser.
 
-The sidebar, dashboard, and sign-in screen were restyled. The dashboard uses existing account data and permission-aware shortcuts. The proposed role metrics and broader route polish below remain future work. [Theme screenshots](screenshots/theme)
+The sidebar, dashboard, and sign-in screen were restyled, and shared UI primitives (`PageHeader`, `DataTable`, `EmptyState`, `ConfirmDialog`, `FormField`, `StatCard`, `StatusBadge`), role-specific dashboard metrics (U4), and route-level metadata, auth `h1` headings, `loading.tsx`/`error.tsx` boundaries, and mobile menu `Escape` focus return (U5) are implemented. [Theme screenshots](screenshots/theme)
 
 ## Project and framework
 

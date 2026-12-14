@@ -1,8 +1,9 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { DataTable } from "@/components/ui/data-table";
 import {
   Dialog,
   DialogContent,
@@ -12,10 +13,11 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { StatusBadge } from "@/components/ui/status-badge";
 import {
-  Table,
   TableBody,
   TableCell,
   TableHead,
@@ -62,7 +64,11 @@ export function DepartmentsManager({
   const [showArchived, setShowArchived] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [editing, setEditing] = useState<DepartmentRow | null>(null);
+  const [archiveTarget, setArchiveTarget] = useState<DepartmentRow | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
   const visibleDepartments = showArchived
@@ -95,11 +101,19 @@ export function DepartmentsManager({
 
   function handleArchiveToggle(dept: DepartmentRow) {
     setError(null);
+    setArchiveError(null);
     startTransition(async () => {
       const res = await setDepartmentArchiveAction(dept.id, !dept.isActive);
       if (!res.ok) {
-        setError(res.error ?? "Failed to update archive status.");
+        const message = res.error ?? "Failed to update archive status.";
+        if (dept.isActive) {
+          setArchiveError(message);
+        } else {
+          setError(message);
+        }
+        return;
       }
+      setArchiveTarget(null);
     });
   }
 
@@ -194,76 +208,109 @@ export function DepartmentsManager({
         </div>
       ) : null}
 
-      <div className="rounded-md border">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Code</TableHead>
-              <TableHead>Name</TableHead>
-              <TableHead>Department Head</TableHead>
-              <TableHead>Active Staff</TableHead>
-              <TableHead>Status</TableHead>
+      <DataTable
+        caption="Departments"
+        isEmpty={visibleDepartments.length === 0}
+        emptySlot={
+          <EmptyState
+            variant="no-data"
+            title="No departments found"
+            description={
+              showArchived
+                ? "No departments exist yet."
+                : "No active departments found. Try showing archived departments."
+            }
+          />
+        }
+      >
+        <TableHeader>
+          <TableRow>
+            <TableHead scope="col">Code</TableHead>
+            <TableHead scope="col">Name</TableHead>
+            <TableHead scope="col">Department Head</TableHead>
+            <TableHead scope="col">Active Staff</TableHead>
+            <TableHead scope="col">Status</TableHead>
+            {canWrite ? (
+              <TableHead scope="col" className="text-right">
+                Actions
+              </TableHead>
+            ) : null}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {visibleDepartments.map((dept) => (
+            <TableRow key={dept.id}>
+              <TableCell className="font-mono text-xs">{dept.code}</TableCell>
+              <TableCell className="font-medium">{dept.name}</TableCell>
+              <TableCell>
+                {dept.headEmployee
+                  ? `${dept.headEmployee.firstName} ${dept.headEmployee.lastName} (${dept.headEmployee.employeeCode})`
+                  : "Unassigned"}
+              </TableCell>
+              <TableCell className="tabular-nums">
+                {dept.activeEmployeeCount}
+              </TableCell>
+              <TableCell>
+                <StatusBadge tone={dept.isActive ? "success" : "info"}>
+                  {dept.isActive ? "Active" : "Archived"}
+                </StatusBadge>
+              </TableCell>
               {canWrite ? (
-                <TableHead className="text-right">Actions</TableHead>
+                <TableCell className="space-x-2 text-right">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setError(null);
+                      setEditing(dept);
+                    }}
+                  >
+                    Edit
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={isPending}
+                    onClick={() => {
+                      if (dept.isActive) {
+                        setArchiveError(null);
+                        setArchiveTarget(dept);
+                      } else {
+                        handleArchiveToggle(dept);
+                      }
+                    }}
+                  >
+                    {dept.isActive ? "Archive" : "Restore"}
+                  </Button>
+                </TableCell>
               ) : null}
             </TableRow>
-          </TableHeader>
-          <TableBody>
-            {visibleDepartments.length === 0 ? (
-              <TableRow>
-                <TableCell
-                  colSpan={canWrite ? 6 : 5}
-                  className="text-muted-foreground text-center"
-                >
-                  No departments found.
-                </TableCell>
-              </TableRow>
-            ) : (
-              visibleDepartments.map((dept) => (
-                <TableRow key={dept.id}>
-                  <TableCell className="font-mono text-xs">
-                    {dept.code}
-                  </TableCell>
-                  <TableCell className="font-medium">{dept.name}</TableCell>
-                  <TableCell>
-                    {dept.headEmployee
-                      ? `${dept.headEmployee.firstName} ${dept.headEmployee.lastName} (${dept.headEmployee.employeeCode})`
-                      : "Unassigned"}
-                  </TableCell>
-                  <TableCell>{dept.activeEmployeeCount}</TableCell>
-                  <TableCell>
-                    <Badge variant={dept.isActive ? "default" : "secondary"}>
-                      {dept.isActive ? "Active" : "Archived"}
-                    </Badge>
-                  </TableCell>
-                  {canWrite ? (
-                    <TableCell className="space-x-2 text-right">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => {
-                          setError(null);
-                          setEditing(dept);
-                        }}
-                      >
-                        Edit
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={isPending}
-                        onClick={() => handleArchiveToggle(dept)}
-                      >
-                        {dept.isActive ? "Archive" : "Restore"}
-                      </Button>
-                    </TableCell>
-                  ) : null}
-                </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
-      </div>
+          ))}
+        </TableBody>
+      </DataTable>
+
+      <ConfirmDialog
+        open={Boolean(archiveTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setArchiveError(null);
+            setArchiveTarget(null);
+          }
+        }}
+        title={
+          archiveTarget
+            ? `Archive ${archiveTarget.name}?`
+            : "Archive department?"
+        }
+        description="Archived departments are hidden from default selection lists. Active employees must be reassigned first."
+        confirmLabel="Archive department"
+        variant="destructive"
+        pending={isPending}
+        error={archiveError}
+        onConfirm={() => {
+          if (archiveTarget) handleArchiveToggle(archiveTarget);
+        }}
+      />
 
       {editing ? (
         <Dialog
