@@ -2,6 +2,7 @@ import {
   EmployeeStatus,
   EmploymentType,
   LedgerEntryType,
+  LeaveRequestStatus,
   LeaveType,
   Prisma,
 } from "@prisma/client";
@@ -128,6 +129,39 @@ export async function getMyLeaveRequests(
     },
   });
   return { rows: rows.slice(0, pageSize), hasNextPage: rows.length > pageSize };
+}
+
+export async function getMyUpcomingApprovedLeave(
+  actor: AuthUser,
+  limit = 5,
+  client = prisma,
+  now = new Date(),
+) {
+  const employee = ownActiveEmployee(actor, "leave:read");
+  const safeLimit = Math.max(1, Math.min(20, Math.trunc(limit)));
+  const today = parseDateOnlyToUtcMidnight(toDhakaDateString(now));
+  const rows = await client.leaveRequest.findMany({
+    where: {
+      employee,
+      status: LeaveRequestStatus.APPROVED,
+      endDate: { gte: today },
+    },
+    orderBy: [{ startDate: "asc" }, { id: "asc" }],
+    take: safeLimit + 1,
+    select: {
+      id: true,
+      leaveType: true,
+      durationType: true,
+      startDate: true,
+      endDate: true,
+      totalDays: true,
+      status: true,
+    },
+  });
+  return {
+    rows: rows.slice(0, safeLimit),
+    hasMore: rows.length > safeLimit,
+  };
 }
 
 export async function applyLeave(

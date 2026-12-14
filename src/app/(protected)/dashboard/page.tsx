@@ -1,9 +1,4 @@
-import {
-  AttendanceStatus,
-  EmployeeStatus,
-  LeaveRequestStatus,
-  Role,
-} from "@prisma/client";
+import { AttendanceStatus, EmployeeStatus, Role } from "@prisma/client";
 import {
   ArrowUpRight,
   CalendarCheck,
@@ -56,7 +51,7 @@ import {
 import { getLeaveReviewQueue } from "@/modules/leave/review";
 import {
   getMyLeaveBalances,
-  getMyLeaveRequests,
+  getMyUpcomingApprovedLeave,
 } from "@/modules/leave/service";
 
 export const instant = false;
@@ -127,7 +122,7 @@ export default async function DashboardPage() {
     managerQueue,
     myAttendance,
     myBalances,
-    myRequests,
+    myUpcomingLeave,
     myProfile,
   ] = await Promise.all([
     isHrOrSuper
@@ -185,7 +180,7 @@ export default async function DashboardPage() {
       ? safeRead(() => getMyLeaveBalances(user, undefined, now))
       : Promise.resolve(null),
     isEmployee && user.employeeId && hasPermission(user.role, "leave:read")
-      ? safeRead(() => getMyLeaveRequests(user, 1))
+      ? safeRead(() => getMyUpcomingApprovedLeave(user, 5, undefined, now))
       : Promise.resolve(null),
     isEmployee && user.employeeId && hasPermission(user.role, "employees:read")
       ? safeRead(() => getEmployeeProfile(user, user.employeeId!))
@@ -217,13 +212,7 @@ export default async function DashboardPage() {
     (r) => r.status === AttendanceStatus.ABSENT,
   ).length;
 
-  const upcomingApprovedLeave = myRequests
-    ? myRequests.rows.filter(
-        (req) =>
-          req.status === LeaveRequestStatus.APPROVED &&
-          toDhakaDateString(req.endDate) >= todayStr,
-      )
-    : [];
+  const upcomingApprovedLeave = myUpcomingLeave?.rows ?? [];
 
   const shortcuts = [
     {
@@ -454,18 +443,18 @@ export default async function DashboardPage() {
                   <h3>Upcoming approved leave</h3>
                 </CardTitle>
                 <CardDescription>
-                  Approved leave from your recent requests with end date on or
-                  after today.
+                  Approved leave ending on or after today, ordered by start
+                  date.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-2 text-sm">
-                {!myRequests ? (
+                {!myUpcomingLeave ? (
                   <p className="text-muted-foreground">
                     Leave requests are currently unavailable.
                   </p>
                 ) : upcomingApprovedLeave.length === 0 ? (
                   <p className="text-muted-foreground">
-                    No upcoming approved leave in your recent requests.
+                    No upcoming approved leave scheduled.
                   </p>
                 ) : (
                   <ul className="space-y-2">
@@ -492,6 +481,12 @@ export default async function DashboardPage() {
                   </ul>
                 )}
                 <div className="pt-1">
+                  {myUpcomingLeave?.hasMore ? (
+                    <p className="text-muted-foreground mb-1 text-xs">
+                      Showing the next {upcomingApprovedLeave.length} upcoming
+                      approved requests.
+                    </p>
+                  ) : null}
                   <Link
                     href="/leave"
                     className="text-accent-text text-xs font-medium underline underline-offset-4"
