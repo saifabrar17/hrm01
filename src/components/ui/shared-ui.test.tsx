@@ -7,6 +7,7 @@ import { DataTable } from "@/components/ui/data-table";
 import { EmptyState } from "@/components/ui/empty-state";
 import { FormField } from "@/components/ui/form-field";
 import { PageHeader } from "@/components/ui/page-header";
+import { Select } from "@/components/ui/select";
 import { StatCard } from "@/components/ui/stat-card";
 import {
   TableBody,
@@ -99,6 +100,30 @@ describe("shared UI primitives", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Invalid email address.",
     );
+  });
+
+  it("renders Select with FormField accessibility attributes", () => {
+    render(
+      <FormField
+        label="Department"
+        required
+        helpText="Choose the primary department."
+        error="Department is required."
+      >
+        {(props) => (
+          <Select {...props} name="departmentId" defaultValue="">
+            <option value="">Select department</option>
+            <option value="eng">Engineering</option>
+          </Select>
+        )}
+      </FormField>,
+    );
+
+    const select = screen.getByRole("combobox", { name: /Department/ });
+    expect(select).toHaveAttribute("data-slot", "select");
+    expect(select).toHaveAttribute("aria-invalid", "true");
+    expect(select.getAttribute("aria-describedby")).toContain("-help");
+    expect(select.getAttribute("aria-describedby")).toContain("-error");
   });
 
   it("renders DataTable empty slot when isEmpty is true", () => {

@@ -14,8 +14,9 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/status-badge";
 import {
   TableBody,
@@ -152,42 +153,33 @@ export function DepartmentsManager({
                     {error}
                   </p>
                 ) : null}
-                <div className="space-y-2">
-                  <Label htmlFor="create-dept-name">Name</Label>
-                  <Input
-                    id="create-dept-name"
-                    name="name"
-                    required
-                    placeholder="Product Design"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="create-dept-code">Code</Label>
-                  <Input
-                    id="create-dept-code"
-                    name="code"
-                    required
-                    placeholder="DES"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="create-dept-head">
-                    Department Head (optional)
-                  </Label>
-                  <select
-                    id="create-dept-head"
-                    name="headEmployeeId"
-                    defaultValue=""
-                    className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-                  >
-                    <option value="">None</option>
-                    {eligibleHeads.map((emp) => (
-                      <option key={emp.id} value={emp.id}>
-                        {emp.firstName} {emp.lastName} ({emp.employeeCode})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <FormField label="Name" required>
+                  {(props) => (
+                    <Input
+                      {...props}
+                      name="name"
+                      required
+                      placeholder="Product Design"
+                    />
+                  )}
+                </FormField>
+                <FormField label="Code" required>
+                  {(props) => (
+                    <Input {...props} name="code" required placeholder="DES" />
+                  )}
+                </FormField>
+                <FormField label="Department Head (optional)">
+                  {(props) => (
+                    <Select {...props} name="headEmployeeId" defaultValue="">
+                      <option value="">None</option>
+                      {eligibleHeads.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.firstName} {emp.lastName} ({emp.employeeCode})
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </FormField>
                 <DialogFooter>
                   <Button type="submit" disabled={isPending}>
                     {isPending ? "Saving..." : "Create"}
@@ -336,42 +328,42 @@ export function DepartmentsManager({
                   {error}
                 </p>
               ) : null}
-              <div className="space-y-2">
-                <Label htmlFor="edit-dept-name">Name</Label>
-                <Input
-                  id="edit-dept-name"
-                  name="name"
-                  required
-                  defaultValue={editing.name}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="edit-dept-code">Code</Label>
-                <Input
-                  id="edit-dept-code"
-                  name="code"
-                  required
-                  defaultValue={editing.code}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="edit-dept-head">
-                  Department Head (optional)
-                </Label>
-                <select
-                  id="edit-dept-head"
-                  name="headEmployeeId"
-                  defaultValue={editing.headEmployeeId ?? ""}
-                  className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-                >
-                  <option value="">None</option>
-                  {eligibleHeads.map((emp) => (
-                    <option key={emp.id} value={emp.id}>
-                      {emp.firstName} {emp.lastName} ({emp.employeeCode})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <FormField label="Name" required>
+                {(props) => (
+                  <Input
+                    {...props}
+                    name="name"
+                    required
+                    defaultValue={editing.name}
+                  />
+                )}
+              </FormField>
+              <FormField label="Code" required>
+                {(props) => (
+                  <Input
+                    {...props}
+                    name="code"
+                    required
+                    defaultValue={editing.code}
+                  />
+                )}
+              </FormField>
+              <FormField label="Department Head (optional)">
+                {(props) => (
+                  <Select
+                    {...props}
+                    name="headEmployeeId"
+                    defaultValue={editing.headEmployeeId ?? ""}
+                  >
+                    <option value="">None</option>
+                    {eligibleHeads.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.firstName} {emp.lastName} ({emp.employeeCode})
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </FormField>
               <DialogFooter>
                 <Button type="submit" disabled={isPending}>
                   {isPending ? "Saving..." : "Save changes"}

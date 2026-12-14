@@ -13,8 +13,9 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import {
   confirmEmployeeAction,
   deactivateEmployeeAction,
@@ -186,16 +187,17 @@ export function EmployeeLifecycleActions({
                     {feedback.message}
                   </p>
                 ) : null}
-                <div className="space-y-2">
-                  <Label htmlFor="confirm-date">Confirmation Date</Label>
-                  <Input
-                    id="confirm-date"
-                    name="confirmationDate"
-                    type="date"
-                    required
-                    defaultValue={today}
-                  />
-                </div>
+                <FormField label="Confirmation Date" required>
+                  {(props) => (
+                    <Input
+                      {...props}
+                      name="confirmationDate"
+                      type="date"
+                      required
+                      defaultValue={today}
+                    />
+                  )}
+                </FormField>
                 <DialogFooter>
                   <Button type="submit" disabled={isPending}>
                     {isPending ? "Confirming..." : "Confirm"}
@@ -244,25 +246,27 @@ export function EmployeeLifecycleActions({
                     {feedback.message}
                   </p>
                 ) : null}
-                <div className="space-y-2">
-                  <Label htmlFor="exitDate">Exit Date</Label>
-                  <Input
-                    id="exitDate"
-                    name="exitDate"
-                    type="date"
-                    required
-                    defaultValue={today}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="exitReason">Exit Reason</Label>
-                  <Input
-                    id="exitReason"
-                    name="exitReason"
-                    required
-                    placeholder="Resigned / End of contract"
-                  />
-                </div>
+                <FormField label="Exit Date" required>
+                  {(props) => (
+                    <Input
+                      {...props}
+                      name="exitDate"
+                      type="date"
+                      required
+                      defaultValue={today}
+                    />
+                  )}
+                </FormField>
+                <FormField label="Exit Reason" required>
+                  {(props) => (
+                    <Input
+                      {...props}
+                      name="exitReason"
+                      required
+                      placeholder="Resigned / End of contract"
+                    />
+                  )}
+                </FormField>
                 <DialogFooter>
                   <Button
                     type="submit"
@@ -303,89 +307,90 @@ export function EmployeeLifecycleActions({
                     {feedback.message}
                   </p>
                 ) : null}
-                <div className="space-y-2">
-                  <Label htmlFor="rehire-date">New Joining Date</Label>
-                  <Input
-                    id="rehire-date"
-                    name="joiningDate"
-                    type="date"
-                    required
-                    defaultValue={today}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="rehire-type">Employment Type</Label>
-                  <select
-                    id="rehire-type"
-                    name="employmentType"
-                    defaultValue="PROBATION"
-                    className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-                  >
-                    <option value="PROBATION">Probation</option>
-                    <option value="PERMANENT">Permanent</option>
-                  </select>
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="rehire-dept">Department</Label>
-                  <select
-                    id="rehire-dept"
-                    name="departmentId"
-                    defaultValue={departmentId}
-                    className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-                  >
-                    {departments.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="rehire-desig">Designation</Label>
-                  <select
-                    id="rehire-desig"
-                    name="designationId"
-                    defaultValue={designationId}
-                    className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-                  >
-                    {designations.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="rehire-shift">Default Shift</Label>
-                  <select
-                    id="rehire-shift"
-                    name="defaultShiftId"
-                    defaultValue={defaultShiftId}
-                    className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-                  >
-                    {shifts.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="rehire-manager">Manager (optional)</Label>
-                  <select
-                    id="rehire-manager"
-                    name="managerId"
-                    defaultValue={managerId ?? ""}
-                    className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-                  >
-                    <option value="">None</option>
-                    {managers.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <FormField label="New Joining Date" required>
+                  {(props) => (
+                    <Input
+                      {...props}
+                      name="joiningDate"
+                      type="date"
+                      required
+                      defaultValue={today}
+                    />
+                  )}
+                </FormField>
+                <FormField label="Employment Type" required>
+                  {(props) => (
+                    <Select
+                      {...props}
+                      name="employmentType"
+                      defaultValue="PROBATION"
+                    >
+                      <option value="PROBATION">Probation</option>
+                      <option value="PERMANENT">Permanent</option>
+                    </Select>
+                  )}
+                </FormField>
+                <FormField label="Department" required>
+                  {(props) => (
+                    <Select
+                      {...props}
+                      name="departmentId"
+                      defaultValue={departmentId}
+                    >
+                      {departments.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.label}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </FormField>
+                <FormField label="Designation" required>
+                  {(props) => (
+                    <Select
+                      {...props}
+                      name="designationId"
+                      defaultValue={designationId}
+                    >
+                      {designations.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.label}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </FormField>
+                <FormField label="Default Shift" required>
+                  {(props) => (
+                    <Select
+                      {...props}
+                      name="defaultShiftId"
+                      defaultValue={defaultShiftId}
+                    >
+                      {shifts.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </FormField>
+                <FormField label="Manager (optional)">
+                  {(props) => (
+                    <Select
+                      {...props}
+                      name="managerId"
+                      defaultValue={managerId ?? ""}
+                    >
+                      <option value="">None</option>
+                      {managers.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </FormField>
                 <DialogFooter>
                   <Button type="submit" disabled={isPending}>
                     {isPending ? "Reactivating..." : "Reactivate"}

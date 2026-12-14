@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AttendanceStatus } from "@prisma/client";
 import { PageHeader } from "@/components/ui/page-header";
+import { Select } from "@/components/ui/select";
 import {
   StatusBadge,
   attendanceStatusTone,
@@ -183,11 +184,11 @@ export default async function CompanyAttendancePage({
           <label htmlFor="departmentId" className="text-xs font-medium">
             Department
           </label>
-          <select
+          <Select
             id="departmentId"
             name="departmentId"
             defaultValue={filterParams.departmentId ?? ""}
-            className="border-input bg-background mt-1 flex h-9 w-full rounded-md border px-3 py-1 text-sm"
+            className="mt-1 h-9"
           >
             <option value="">All Departments</option>
             {departments.map((d) => (
@@ -195,17 +196,17 @@ export default async function CompanyAttendancePage({
                 {d.name}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
         <div>
           <label htmlFor="status" className="text-xs font-medium">
             Status
           </label>
-          <select
+          <Select
             id="status"
             name="status"
             defaultValue={filterParams.status ?? ""}
-            className="border-input bg-background mt-1 flex h-9 w-full rounded-md border px-3 py-1 text-sm"
+            className="mt-1 h-9"
           >
             <option value="">All Statuses</option>
             {Object.values(AttendanceStatus).map((s) => (
@@ -213,7 +214,7 @@ export default async function CompanyAttendancePage({
                 {s}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
         <div>
           <label htmlFor="search" className="text-xs font-medium">

@@ -12,8 +12,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import {
   finalizeAttendanceAction,
   overrideAttendanceAction,
@@ -322,86 +324,92 @@ export function OverrideAttendanceButton({
               </div>
             ) : null}
 
-            <div className="space-y-1.5">
-              <Label htmlFor="override-employee">Employee</Label>
-              <select
-                id="override-employee"
-                value={employeeId}
-                onChange={(e) => setEmployeeId(e.target.value)}
-                disabled={Boolean(prefill)}
-                className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-              >
-                {employees.map((emp) => (
-                  <option key={emp.id} value={emp.id}>
-                    {emp.employeeCode} · {emp.firstName} {emp.lastName}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="override-date">Attendance Date</Label>
-                <Input
-                  id="override-date"
-                  type="date"
-                  value={attendanceDate}
-                  onChange={(e) => setAttendanceDate(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="override-status">Status</Label>
-                <select
-                  id="override-status"
-                  value={status}
-                  onChange={(e) =>
-                    setStatus(e.target.value as AttendanceStatus)
-                  }
-                  className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
+            <FormField label="Employee" required>
+              {(props) => (
+                <Select
+                  {...props}
+                  value={employeeId}
+                  onChange={(e) => setEmployeeId(e.target.value)}
+                  disabled={Boolean(prefill)}
                 >
-                  {ATTENDANCE_STATUSES.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
+                  {employees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.employeeCode} · {emp.firstName} {emp.lastName}
                     </option>
                   ))}
-                </select>
-              </div>
+                </Select>
+              )}
+            </FormField>
+
+            <div className="grid grid-cols-2 gap-3">
+              <FormField label="Attendance Date" required>
+                {(props) => (
+                  <Input
+                    {...props}
+                    type="date"
+                    value={attendanceDate}
+                    onChange={(e) => setAttendanceDate(e.target.value)}
+                    required
+                  />
+                )}
+              </FormField>
+              <FormField label="Status" required>
+                {(props) => (
+                  <Select
+                    {...props}
+                    value={status}
+                    onChange={(e) =>
+                      setStatus(e.target.value as AttendanceStatus)
+                    }
+                  >
+                    {ATTENDANCE_STATUSES.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </FormField>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="override-checkin">Check In (Asia/Dhaka)</Label>
-                <Input
-                  id="override-checkin"
-                  type="datetime-local"
-                  value={checkInLocal}
-                  onChange={(e) => setCheckInLocal(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="override-checkout">
-                  Check Out (Asia/Dhaka)
-                </Label>
-                <Input
-                  id="override-checkout"
-                  type="datetime-local"
-                  value={checkOutLocal}
-                  onChange={(e) => setCheckOutLocal(e.target.value)}
-                />
-              </div>
+              <FormField label="Check In (Asia/Dhaka)">
+                {(props) => (
+                  <Input
+                    {...props}
+                    type="datetime-local"
+                    value={checkInLocal}
+                    onChange={(e) => setCheckInLocal(e.target.value)}
+                  />
+                )}
+              </FormField>
+              <FormField label="Check Out (Asia/Dhaka)">
+                {(props) => (
+                  <Input
+                    {...props}
+                    type="datetime-local"
+                    value={checkOutLocal}
+                    onChange={(e) => setCheckOutLocal(e.target.value)}
+                  />
+                )}
+              </FormField>
             </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="override-reason">Override Reason</Label>
-              <Input
-                id="override-reason"
-                value={overrideReason}
-                onChange={(e) => setOverrideReason(e.target.value)}
-                placeholder="Minimum 10 characters explaining the correction"
-                required
-              />
-            </div>
+            <FormField
+              label="Override Reason"
+              required
+              helpText="Minimum 10 characters explaining the correction."
+            >
+              {(props) => (
+                <Input
+                  {...props}
+                  value={overrideReason}
+                  onChange={(e) => setOverrideReason(e.target.value)}
+                  placeholder="Minimum 10 characters explaining the correction"
+                  required
+                />
+              )}
+            </FormField>
 
             <DialogFooter>
               <Button

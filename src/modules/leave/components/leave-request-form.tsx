@@ -4,8 +4,9 @@ import { LeaveDuration, LeaveType } from "@prisma/client";
 import { useActionState, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { applyLeaveAction, type LeaveFormState } from "@/modules/leave/actions";
 import {
   formatLeaveDays,
@@ -30,81 +31,82 @@ function LeaveRequestFields({ pending }: { pending: boolean }) {
     <fieldset disabled={pending} className="space-y-4 disabled:opacity-70">
       <legend className="sr-only">Leave request details</legend>
       <div className="grid gap-4 sm:grid-cols-2">
-        <div className="space-y-2">
-          <Label htmlFor="leave-type">Leave type</Label>
-          <select
-            id="leave-type"
-            name="leaveType"
-            className={fieldClass}
-            value={leaveType}
-            onChange={(event) => setLeaveType(event.target.value)}
-          >
-            {selfServiceLeaveTypes.map((type) => (
-              <option key={type} value={type}>
-                {leaveTypeLabels[type]}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="leave-duration">Duration</Label>
-          <select
-            id="leave-duration"
-            name="duration"
-            className={fieldClass}
-            value={duration}
-            onChange={(event) => setDuration(event.target.value)}
-          >
-            {Object.entries(leaveDurationLabels).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="leave-start">
-            {fullDay ? "Start date" : "Leave date"}
-          </Label>
-          <Input
-            id="leave-start"
-            name="startDate"
-            type="date"
-            className="h-9"
-            required
-            value={startDate}
-            onChange={(event) => setStartDate(event.target.value)}
-          />
-        </div>
-        {fullDay && (
-          <div className="space-y-2">
-            <Label htmlFor="leave-end">End date</Label>
+        <FormField label="Leave type" required>
+          {(props) => (
+            <Select
+              {...props}
+              name="leaveType"
+              value={leaveType}
+              onChange={(event) => setLeaveType(event.target.value)}
+            >
+              {selfServiceLeaveTypes.map((type) => (
+                <option key={type} value={type}>
+                  {leaveTypeLabels[type]}
+                </option>
+              ))}
+            </Select>
+          )}
+        </FormField>
+        <FormField label="Duration" required>
+          {(props) => (
+            <Select
+              {...props}
+              name="duration"
+              value={duration}
+              onChange={(event) => setDuration(event.target.value)}
+            >
+              {Object.entries(leaveDurationLabels).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </Select>
+          )}
+        </FormField>
+        <FormField label={fullDay ? "Start date" : "Leave date"} required>
+          {(props) => (
             <Input
-              id="leave-end"
-              name="endDate"
+              {...props}
+              name="startDate"
               type="date"
               className="h-9"
               required
-              min={startDate || undefined}
-              value={endDate || startDate}
-              onChange={(event) => setEndDate(event.target.value)}
+              value={startDate}
+              onChange={(event) => setStartDate(event.target.value)}
             />
-          </div>
+          )}
+        </FormField>
+        {fullDay && (
+          <FormField label="End date" required>
+            {(props) => (
+              <Input
+                {...props}
+                name="endDate"
+                type="date"
+                className="h-9"
+                required
+                min={startDate || undefined}
+                value={endDate || startDate}
+                onChange={(event) => setEndDate(event.target.value)}
+              />
+            )}
+          </FormField>
         )}
       </div>
-      <div className="space-y-2">
-        <Label htmlFor="leave-reason">Reason</Label>
-        <textarea
-          id="leave-reason"
-          name="reason"
-          className={`${fieldClass} min-h-20 resize-y`}
-          rows={3}
-          required
-          maxLength={2000}
-          value={reason}
-          onChange={(event) => setReason(event.target.value)}
-        />
-      </div>
+      <FormField label="Reason" required>
+        {(props) => (
+          <textarea
+            {...props}
+            name="reason"
+            className={`${fieldClass} min-h-20 resize-y`}
+            rows={3}
+            required
+            maxLength={2000}
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+          />
+        )}
+      </FormField>
       <Button type="submit" size="lg">
         {pending ? "Submitting…" : "Submit request"}
       </Button>

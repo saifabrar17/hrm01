@@ -14,8 +14,8 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { StatusBadge } from "@/components/ui/status-badge";
 import {
   TableBody,
@@ -136,23 +136,21 @@ export function DesignationsManager({
                     {error}
                   </p>
                 ) : null}
-                <div className="space-y-2">
-                  <Label htmlFor="create-desig-title">Title</Label>
-                  <Input
-                    id="create-desig-title"
-                    name="title"
-                    required
-                    placeholder="Product Designer"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="create-desig-grade">Grade (optional)</Label>
-                  <Input
-                    id="create-desig-grade"
-                    name="grade"
-                    placeholder="L2"
-                  />
-                </div>
+                <FormField label="Title" required>
+                  {(props) => (
+                    <Input
+                      {...props}
+                      name="title"
+                      required
+                      placeholder="Product Designer"
+                    />
+                  )}
+                </FormField>
+                <FormField label="Grade (optional)">
+                  {(props) => (
+                    <Input {...props} name="grade" placeholder="L2" />
+                  )}
+                </FormField>
                 <DialogFooter>
                   <Button type="submit" disabled={isPending}>
                     {isPending ? "Saving..." : "Create"}
@@ -293,23 +291,25 @@ export function DesignationsManager({
                   {error}
                 </p>
               ) : null}
-              <div className="space-y-2">
-                <Label htmlFor="edit-desig-title">Title</Label>
-                <Input
-                  id="edit-desig-title"
-                  name="title"
-                  required
-                  defaultValue={editing.title}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="edit-desig-grade">Grade (optional)</Label>
-                <Input
-                  id="edit-desig-grade"
-                  name="grade"
-                  defaultValue={editing.grade ?? ""}
-                />
-              </div>
+              <FormField label="Title" required>
+                {(props) => (
+                  <Input
+                    {...props}
+                    name="title"
+                    required
+                    defaultValue={editing.title}
+                  />
+                )}
+              </FormField>
+              <FormField label="Grade (optional)">
+                {(props) => (
+                  <Input
+                    {...props}
+                    name="grade"
+                    defaultValue={editing.grade ?? ""}
+                  />
+                )}
+              </FormField>
               <DialogFooter>
                 <Button type="submit" disabled={isPending}>
                   {isPending ? "Saving..." : "Save changes"}

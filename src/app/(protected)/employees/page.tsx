@@ -3,6 +3,7 @@ import { Role } from "@prisma/client";
 import { DataTable } from "@/components/ui/data-table";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
+import { Select } from "@/components/ui/select";
 import { StatusBadge, employeeStatusTone } from "@/components/ui/status-badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -130,11 +131,11 @@ export default async function EmployeesPage({
                 <label htmlFor="departmentId" className="text-xs font-medium">
                   Department
                 </label>
-                <select
+                <Select
                   id="departmentId"
                   name="departmentId"
                   defaultValue={queryInput.departmentId ?? ""}
-                  className="border-input bg-background flex h-9 rounded-md border px-3 py-1 text-sm"
+                  className="h-9 w-auto"
                 >
                   <option value="">All Departments</option>
                   {departments.map((d) => (
@@ -142,7 +143,7 @@ export default async function EmployeesPage({
                       {d.name}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
 
               {isAdmin ? (
@@ -151,16 +152,16 @@ export default async function EmployeesPage({
                     <label htmlFor="status" className="text-xs font-medium">
                       Status
                     </label>
-                    <select
+                    <Select
                       id="status"
                       name="status"
                       defaultValue={queryInput.status ?? ""}
-                      className="border-input bg-background flex h-9 rounded-md border px-3 py-1 text-sm"
+                      className="h-9 w-auto"
                     >
                       <option value="">All Statuses</option>
                       <option value="ACTIVE">Active</option>
                       <option value="INACTIVE">Inactive</option>
-                    </select>
+                    </Select>
                   </div>
 
                   <div className="space-y-1">
@@ -170,16 +171,16 @@ export default async function EmployeesPage({
                     >
                       Employment Type
                     </label>
-                    <select
+                    <Select
                       id="employmentType"
                       name="employmentType"
                       defaultValue={queryInput.employmentType ?? ""}
-                      className="border-input bg-background flex h-9 rounded-md border px-3 py-1 text-sm"
+                      className="h-9 w-auto"
                     >
                       <option value="">All Types</option>
                       <option value="PROBATION">Probation</option>
                       <option value="PERMANENT">Permanent</option>
-                    </select>
+                    </Select>
                   </div>
                 </>
               ) : null}
@@ -188,33 +189,33 @@ export default async function EmployeesPage({
                 <label htmlFor="sortBy" className="text-xs font-medium">
                   Sort By
                 </label>
-                <select
+                <Select
                   id="sortBy"
                   name="sortBy"
                   defaultValue={queryInput.sortBy ?? "employeeCode"}
-                  className="border-input bg-background flex h-9 rounded-md border px-3 py-1 text-sm"
+                  className="h-9 w-auto"
                 >
                   <option value="employeeCode">Employee Code</option>
                   <option value="name">Name</option>
                   <option value="department">Department</option>
                   <option value="currentJoiningDate">Joining Date</option>
                   <option value="status">Status</option>
-                </select>
+                </Select>
               </div>
 
               <div className="space-y-1">
                 <label htmlFor="sortDir" className="text-xs font-medium">
                   Order
                 </label>
-                <select
+                <Select
                   id="sortDir"
                   name="sortDir"
                   defaultValue={queryInput.sortDir ?? "asc"}
-                  className="border-input bg-background flex h-9 rounded-md border px-3 py-1 text-sm"
+                  className="h-9 w-auto"
                 >
                   <option value="asc">Asc</option>
                   <option value="desc">Desc</option>
-                </select>
+                </Select>
               </div>
 
               <Button type="submit">Apply</Button>

@@ -11,8 +11,8 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   requestPasswordResetAction,
   type FormActionState,
@@ -58,17 +58,18 @@ export function ForgotPasswordForm() {
             </div>
           ) : null}
 
-          <div className="space-y-2">
-            <Label htmlFor="email">Work Email</Label>
-            <Input
-              id="email"
-              name="email"
-              type="email"
-              autoComplete="email"
-              required
-              placeholder="name@company.com.bd"
-            />
-          </div>
+          <FormField label="Work Email" required>
+            {(props) => (
+              <Input
+                {...props}
+                name="email"
+                type="email"
+                autoComplete="email"
+                required
+                placeholder="name@company.com.bd"
+              />
+            )}
+          </FormField>
         </CardContent>
 
         <CardFooter className="flex flex-col gap-3 pt-4">

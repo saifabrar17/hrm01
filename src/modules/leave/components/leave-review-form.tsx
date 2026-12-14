@@ -2,7 +2,8 @@
 
 import { useActionState, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
+import { FormField } from "@/components/ui/form-field";
+import { Select } from "@/components/ui/select";
 import {
   assignLeaveReviewerAction,
   reviewLeaveAction,
@@ -45,33 +46,34 @@ export function LeaveReviewForm({
       <fieldset disabled={pending} className="space-y-3">
         <input type="hidden" name="requestId" value={requestId} />
         <input type="hidden" name="stage" value={stage} />
-        <div className="space-y-2 sm:max-w-52">
-          <Label htmlFor={`decision-${requestId}`}>Decision</Label>
-          <select
-            id={`decision-${requestId}`}
-            name="decision"
-            value={decision}
-            onChange={(event) => setDecision(event.target.value)}
-            className={fieldClass}
-          >
-            <option value="approve" disabled={recalculationRequired}>
-              Approve
-            </option>
-            <option value="reject">Reject</option>
-          </select>
-        </div>
+        <FormField label="Decision" className="sm:max-w-52">
+          {(props) => (
+            <Select
+              {...props}
+              name="decision"
+              value={decision}
+              onChange={(event) => setDecision(event.target.value)}
+            >
+              <option value="approve" disabled={recalculationRequired}>
+                Approve
+              </option>
+              <option value="reject">Reject</option>
+            </Select>
+          )}
+        </FormField>
         {decision === "reject" ? (
-          <div className="space-y-2">
-            <Label htmlFor={`reason-${requestId}`}>Reason for rejection</Label>
-            <textarea
-              id={`reason-${requestId}`}
-              name="reason"
-              required
-              maxLength={2000}
-              rows={2}
-              className={fieldClass}
-            />
-          </div>
+          <FormField label="Reason for rejection" required>
+            {(props) => (
+              <textarea
+                {...props}
+                name="reason"
+                required
+                maxLength={2000}
+                rows={2}
+                className={fieldClass}
+              />
+            )}
+          </FormField>
         ) : proofRequired ? (
           <label className="flex items-start gap-2 text-sm">
             <input
@@ -131,29 +133,32 @@ export function LeaveReviewerAssignment({
         </p>
       )}
       <input type="hidden" name="requestId" value={requestId} />
-      <Label htmlFor={`reviewer-${requestId}`}>Second reviewer</Label>
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-        <select
-          id={`reviewer-${requestId}`}
-          name="reviewerId"
-          required
-          defaultValue=""
-          className={`${fieldClass} sm:max-w-xs`}
-          disabled={pending}
-        >
-          <option value="" disabled>
-            Choose a reviewer
-          </option>
-          {reviewers.map(({ id, label }) => (
-            <option key={id} value={id}>
-              {label}
-            </option>
-          ))}
-        </select>
-        <Button type="submit" variant="outline" disabled={pending}>
-          {pending ? "Assigning…" : "Assign reviewer"}
-        </Button>
-      </div>
+      <FormField label="Second reviewer" required>
+        {(props) => (
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <Select
+              {...props}
+              name="reviewerId"
+              required
+              defaultValue=""
+              className="sm:max-w-xs"
+              disabled={pending}
+            >
+              <option value="" disabled>
+                Choose a reviewer
+              </option>
+              {reviewers.map(({ id, label }) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </Select>
+            <Button type="submit" variant="outline" disabled={pending}>
+              {pending ? "Assigning…" : "Assign reviewer"}
+            </Button>
+          </div>
+        )}
+      </FormField>
     </form>
   );
 }

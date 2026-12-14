@@ -13,8 +13,9 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { updateEmployeeAction } from "@/modules/employees/actions";
 import type { SelectOption } from "@/modules/employees/components/employee-create-form";
 
@@ -105,199 +106,207 @@ export function EmployeeEditForm({
             </div>
           ) : null}
 
-          <div className="space-y-2">
-            <Label htmlFor="firstName">First Name</Label>
-            <Input
-              id="firstName"
-              name="firstName"
-              required
-              defaultValue={employee.firstName}
-            />
-          </div>
+          <FormField label="First Name" required>
+            {(props) => (
+              <Input
+                {...props}
+                name="firstName"
+                required
+                defaultValue={employee.firstName}
+              />
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="lastName">Last Name</Label>
-            <Input
-              id="lastName"
-              name="lastName"
-              required
-              defaultValue={employee.lastName}
-            />
-          </div>
+          <FormField label="Last Name" required>
+            {(props) => (
+              <Input
+                {...props}
+                name="lastName"
+                required
+                defaultValue={employee.lastName}
+              />
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="workEmail">Work Email</Label>
-            <Input
-              id="workEmail"
-              name="workEmail"
-              type="email"
-              required
-              defaultValue={employee.workEmail}
-            />
-          </div>
+          <FormField label="Work Email" required>
+            {(props) => (
+              <Input
+                {...props}
+                name="workEmail"
+                type="email"
+                required
+                defaultValue={employee.workEmail}
+              />
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="departmentId">Department</Label>
-            <select
-              id="departmentId"
-              name="departmentId"
-              required
-              defaultValue={employee.departmentId}
-              className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-            >
-              {departments.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <FormField label="Department" required>
+            {(props) => (
+              <Select
+                {...props}
+                name="departmentId"
+                required
+                defaultValue={employee.departmentId}
+              >
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.label}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="designationId">Designation</Label>
-            <select
-              id="designationId"
-              name="designationId"
-              required
-              defaultValue={employee.designationId}
-              className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-            >
-              {designations.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <FormField label="Designation" required>
+            {(props) => (
+              <Select
+                {...props}
+                name="designationId"
+                required
+                defaultValue={employee.designationId}
+              >
+                {designations.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.label}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="defaultShiftId">Default Shift</Label>
-            <select
-              id="defaultShiftId"
-              name="defaultShiftId"
-              required
-              defaultValue={employee.defaultShiftId}
-              className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-            >
-              {shifts.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <FormField label="Default Shift" required>
+            {(props) => (
+              <Select
+                {...props}
+                name="defaultShiftId"
+                required
+                defaultValue={employee.defaultShiftId}
+              >
+                {shifts.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="managerId">Reporting Manager</Label>
-            <select
-              id="managerId"
-              name="managerId"
-              defaultValue={employee.managerId ?? ""}
-              className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-            >
-              <option value="">None</option>
-              {managers.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <FormField label="Reporting Manager">
+            {(props) => (
+              <Select
+                {...props}
+                name="managerId"
+                defaultValue={employee.managerId ?? ""}
+              >
+                <option value="">None</option>
+                {managers.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="baseSalary">
-              Base Salary ({employee.currency})
-              {lockSalaryAndRole ? " — restricted" : ""}
-            </Label>
-            <Input
-              id="baseSalary"
-              name={lockSalaryAndRole ? undefined : "baseSalary"}
-              type="number"
-              step="0.01"
-              min="0"
-              required
-              disabled={lockSalaryAndRole}
-              defaultValue={employee.baseSalary}
-            />
-          </div>
+          <FormField
+            label={`Base Salary (${employee.currency})${lockSalaryAndRole ? " — restricted" : ""}`}
+            required
+          >
+            {(props) => (
+              <Input
+                {...props}
+                name={lockSalaryAndRole ? undefined : "baseSalary"}
+                type="number"
+                step="0.01"
+                min="0"
+                required
+                disabled={lockSalaryAndRole}
+                defaultValue={employee.baseSalary}
+              />
+            )}
+          </FormField>
 
           {employee.userRole ? (
-            <div className="space-y-2">
-              <Label htmlFor="userRole">
-                User Role{lockSalaryAndRole ? " — restricted" : ""}
-              </Label>
-              <select
-                id="userRole"
-                name={lockSalaryAndRole ? undefined : "userRole"}
-                disabled={lockSalaryAndRole}
-                defaultValue={employee.userRole}
-                className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-              >
-                <option value="EMPLOYEE">Employee</option>
-                <option value="MANAGER">Manager</option>
-                {actorRole === Role.SUPER_ADMIN ||
-                employee.userRole === Role.HR_ADMIN ? (
-                  <option value="HR_ADMIN">HR Admin</option>
-                ) : null}
-                {actorRole === Role.SUPER_ADMIN ||
-                employee.userRole === Role.SUPER_ADMIN ? (
-                  <option value="SUPER_ADMIN">Super Admin</option>
-                ) : null}
-              </select>
-            </div>
+            <FormField
+              label={`User Role${lockSalaryAndRole ? " — restricted" : ""}`}
+            >
+              {(props) => (
+                <Select
+                  {...props}
+                  name={lockSalaryAndRole ? undefined : "userRole"}
+                  disabled={lockSalaryAndRole}
+                  defaultValue={employee.userRole!}
+                >
+                  <option value="EMPLOYEE">Employee</option>
+                  <option value="MANAGER">Manager</option>
+                  {actorRole === Role.SUPER_ADMIN ||
+                  employee.userRole === Role.HR_ADMIN ? (
+                    <option value="HR_ADMIN">HR Admin</option>
+                  ) : null}
+                  {actorRole === Role.SUPER_ADMIN ||
+                  employee.userRole === Role.SUPER_ADMIN ? (
+                    <option value="SUPER_ADMIN">Super Admin</option>
+                  ) : null}
+                </Select>
+              )}
+            </FormField>
           ) : null}
 
-          <div className="space-y-2">
-            <Label htmlFor="nid">NID</Label>
-            <Input id="nid" name="nid" defaultValue={employee.nid ?? ""} />
-          </div>
+          <FormField label="NID">
+            {(props) => (
+              <Input {...props} name="nid" defaultValue={employee.nid ?? ""} />
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="personalPhone">Personal Phone</Label>
-            <Input
-              id="personalPhone"
-              name="personalPhone"
-              defaultValue={employee.personalPhone ?? ""}
-            />
-          </div>
+          <FormField label="Personal Phone">
+            {(props) => (
+              <Input
+                {...props}
+                name="personalPhone"
+                defaultValue={employee.personalPhone ?? ""}
+              />
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="personalEmail">Personal Email</Label>
-            <Input
-              id="personalEmail"
-              name="personalEmail"
-              defaultValue={employee.personalEmail ?? ""}
-            />
-          </div>
+          <FormField label="Personal Email">
+            {(props) => (
+              <Input
+                {...props}
+                name="personalEmail"
+                defaultValue={employee.personalEmail ?? ""}
+              />
+            )}
+          </FormField>
 
-          <div className="space-y-2 sm:col-span-2">
-            <Label htmlFor="homeAddress">Home Address</Label>
-            <Input
-              id="homeAddress"
-              name="homeAddress"
-              defaultValue={employee.homeAddress ?? ""}
-            />
-          </div>
+          <FormField label="Home Address" className="sm:col-span-2">
+            {(props) => (
+              <Input
+                {...props}
+                name="homeAddress"
+                defaultValue={employee.homeAddress ?? ""}
+              />
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="emergencyContactName">Emergency Contact Name</Label>
-            <Input
-              id="emergencyContactName"
-              name="emergencyContactName"
-              defaultValue={employee.emergencyContactName ?? ""}
-            />
-          </div>
+          <FormField label="Emergency Contact Name">
+            {(props) => (
+              <Input
+                {...props}
+                name="emergencyContactName"
+                defaultValue={employee.emergencyContactName ?? ""}
+              />
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="emergencyContactPhone">
-              Emergency Contact Phone
-            </Label>
-            <Input
-              id="emergencyContactPhone"
-              name="emergencyContactPhone"
-              defaultValue={employee.emergencyContactPhone ?? ""}
-            />
-          </div>
+          <FormField label="Emergency Contact Phone">
+            {(props) => (
+              <Input
+                {...props}
+                name="emergencyContactPhone"
+                defaultValue={employee.emergencyContactPhone ?? ""}
+              />
+            )}
+          </FormField>
         </CardContent>
 
         <CardFooter className="flex justify-end gap-3 pt-4">

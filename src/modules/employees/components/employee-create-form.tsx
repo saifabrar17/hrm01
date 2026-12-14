@@ -13,8 +13,9 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { createEmployeeAction } from "@/modules/employees/actions";
 
 export interface SelectOption {
@@ -75,159 +76,135 @@ export function EmployeeCreateForm({
             </div>
           ) : null}
 
-          <div className="space-y-2">
-            <Label htmlFor="firstName">First Name</Label>
-            <Input id="firstName" name="firstName" required />
-          </div>
+          <FormField label="First Name" required>
+            {(props) => <Input {...props} name="firstName" required />}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="lastName">Last Name</Label>
-            <Input id="lastName" name="lastName" required />
-          </div>
+          <FormField label="Last Name" required>
+            {(props) => <Input {...props} name="lastName" required />}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="workEmail">Work Email</Label>
-            <Input
-              id="workEmail"
-              name="workEmail"
-              type="email"
-              required
-              placeholder="name@company.com.bd"
-            />
-          </div>
+          <FormField label="Work Email" required>
+            {(props) => (
+              <Input
+                {...props}
+                name="workEmail"
+                type="email"
+                required
+                placeholder="name@company.com.bd"
+              />
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="currentJoiningDate">Joining Date</Label>
-            <Input
-              id="currentJoiningDate"
-              name="currentJoiningDate"
-              type="date"
-              required
-              defaultValue={new Date().toISOString().slice(0, 10)}
-            />
-          </div>
+          <FormField label="Joining Date" required>
+            {(props) => (
+              <Input
+                {...props}
+                name="currentJoiningDate"
+                type="date"
+                required
+                defaultValue={new Date().toISOString().slice(0, 10)}
+              />
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="departmentId">Department</Label>
-            <select
-              id="departmentId"
-              name="departmentId"
-              required
-              className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-            >
-              <option value="">Select department</option>
-              {departments.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <FormField label="Department" required>
+            {(props) => (
+              <Select {...props} name="departmentId" required>
+                <option value="">Select department</option>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.label}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="designationId">Designation</Label>
-            <select
-              id="designationId"
-              name="designationId"
-              required
-              className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-            >
-              <option value="">Select designation</option>
-              {designations.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <FormField label="Designation" required>
+            {(props) => (
+              <Select {...props} name="designationId" required>
+                <option value="">Select designation</option>
+                {designations.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.label}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="defaultShiftId">Default Shift</Label>
-            <select
-              id="defaultShiftId"
-              name="defaultShiftId"
-              required
-              defaultValue={shifts[0]?.id ?? ""}
-              className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-            >
-              {shifts.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <FormField label="Default Shift" required>
+            {(props) => (
+              <Select
+                {...props}
+                name="defaultShiftId"
+                required
+                defaultValue={shifts[0]?.id ?? ""}
+              >
+                {shifts.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="managerId">Reporting Manager (optional)</Label>
-            <select
-              id="managerId"
-              name="managerId"
-              defaultValue=""
-              className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-            >
-              <option value="">None</option>
-              {managers.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <FormField label="Reporting Manager (optional)">
+            {(props) => (
+              <Select {...props} name="managerId" defaultValue="">
+                <option value="">None</option>
+                {managers.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="employmentType">Employment Type</Label>
-            <select
-              id="employmentType"
-              name="employmentType"
-              defaultValue="PROBATION"
-              className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
-            >
-              <option value="PROBATION">Probation</option>
-              <option value="PERMANENT">Permanent</option>
-            </select>
-          </div>
+          <FormField label="Employment Type" required>
+            {(props) => (
+              <Select {...props} name="employmentType" defaultValue="PROBATION">
+                <option value="PROBATION">Probation</option>
+                <option value="PERMANENT">Permanent</option>
+              </Select>
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="baseSalary">Base Salary (BDT)</Label>
-            <Input
-              id="baseSalary"
-              name="baseSalary"
-              type="number"
-              step="0.01"
-              min="0"
-              required
-            />
-          </div>
+          <FormField label="Base Salary (BDT)" required>
+            {(props) => (
+              <Input
+                {...props}
+                name="baseSalary"
+                type="number"
+                step="0.01"
+                min="0"
+                required
+              />
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="nid">NID (optional)</Label>
-            <Input id="nid" name="nid" />
-          </div>
+          <FormField label="NID (optional)">
+            {(props) => <Input {...props} name="nid" />}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="personalPhone">Personal Phone (optional)</Label>
-            <Input id="personalPhone" name="personalPhone" />
-          </div>
+          <FormField label="Personal Phone (optional)">
+            {(props) => <Input {...props} name="personalPhone" />}
+          </FormField>
 
-          <div className="space-y-2 sm:col-span-2">
-            <Label htmlFor="homeAddress">Home Address (optional)</Label>
-            <Input id="homeAddress" name="homeAddress" />
-          </div>
+          <FormField label="Home Address (optional)" className="sm:col-span-2">
+            {(props) => <Input {...props} name="homeAddress" />}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="emergencyContactName">
-              Emergency Contact Name (optional)
-            </Label>
-            <Input id="emergencyContactName" name="emergencyContactName" />
-          </div>
+          <FormField label="Emergency Contact Name (optional)">
+            {(props) => <Input {...props} name="emergencyContactName" />}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="emergencyContactPhone">
-              Emergency Contact Phone (optional)
-            </Label>
-            <Input id="emergencyContactPhone" name="emergencyContactPhone" />
-          </div>
+          <FormField label="Emergency Contact Phone (optional)">
+            {(props) => <Input {...props} name="emergencyContactPhone" />}
+          </FormField>
 
           <div className="space-y-3 rounded-md border p-3 sm:col-span-2">
             <label className="flex items-center gap-2 text-sm font-medium">
@@ -240,24 +217,20 @@ export function EmployeeCreateForm({
             </label>
 
             {createLogin ? (
-              <div className="space-y-1">
-                <Label htmlFor="userRole">User Role</Label>
-                <select
-                  id="userRole"
-                  name="userRole"
-                  defaultValue="EMPLOYEE"
-                  className="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm sm:w-64"
-                >
-                  <option value="EMPLOYEE">Employee</option>
-                  <option value="MANAGER">Manager</option>
-                  {canGrantAdminRoles ? (
-                    <>
-                      <option value="HR_ADMIN">HR Admin</option>
-                      <option value="SUPER_ADMIN">Super Admin</option>
-                    </>
-                  ) : null}
-                </select>
-              </div>
+              <FormField label="User Role" className="sm:w-64">
+                {(props) => (
+                  <Select {...props} name="userRole" defaultValue="EMPLOYEE">
+                    <option value="EMPLOYEE">Employee</option>
+                    <option value="MANAGER">Manager</option>
+                    {canGrantAdminRoles ? (
+                      <>
+                        <option value="HR_ADMIN">HR Admin</option>
+                        <option value="SUPER_ADMIN">Super Admin</option>
+                      </>
+                    ) : null}
+                  </Select>
+                )}
+              </FormField>
             ) : null}
           </div>
         </CardContent>

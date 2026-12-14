@@ -10,8 +10,8 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   changePasswordAction,
   type FormActionState,
@@ -54,28 +54,34 @@ export function ChangePasswordForm() {
             </div>
           ) : null}
 
-          <div className="space-y-2">
-            <Label htmlFor="currentPassword">Current Password</Label>
-            <Input
-              id="currentPassword"
-              name="currentPassword"
-              type="password"
-              autoComplete="current-password"
-              required
-            />
-          </div>
+          <FormField label="Current Password" required>
+            {(props) => (
+              <Input
+                {...props}
+                name="currentPassword"
+                type="password"
+                autoComplete="current-password"
+                required
+              />
+            )}
+          </FormField>
 
-          <div className="space-y-2">
-            <Label htmlFor="newPassword">New Password</Label>
-            <Input
-              id="newPassword"
-              name="newPassword"
-              type="password"
-              autoComplete="new-password"
-              required
-              minLength={10}
-            />
-          </div>
+          <FormField
+            label="New Password"
+            required
+            helpText="Minimum 10 characters, maximum 72 bytes."
+          >
+            {(props) => (
+              <Input
+                {...props}
+                name="newPassword"
+                type="password"
+                autoComplete="new-password"
+                required
+                minLength={10}
+              />
+            )}
+          </FormField>
         </CardContent>
 
         <CardFooter className="pt-4">

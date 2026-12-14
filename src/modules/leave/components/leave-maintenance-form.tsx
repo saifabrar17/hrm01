@@ -1,10 +1,11 @@
 "use client";
 
-import { useActionState, useId, useState } from "react";
+import { useActionState, useState } from "react";
 import { LeaveDuration } from "@prisma/client";
 import { Button } from "@/components/ui/button";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { cancelLeaveAction, correctLeaveAction } from "@/modules/leave/actions";
 import { leaveDurationLabels } from "@/modules/leave/labels";
 
@@ -21,7 +22,6 @@ export function LeaveCancellationForm({
   withdrawal?: boolean;
 }) {
   const [state, action, pending] = useActionState(cancelLeaveAction, {});
-  const reasonId = useId();
   const title = withdrawal ? "Withdraw request" : "Cancel approved leave";
   return (
     <details className="min-w-32">
@@ -43,17 +43,22 @@ export function LeaveCancellationForm({
           <input type="hidden" name="requestId" value={requestId} />
           <input type="hidden" name="version" value={version} />
           {!withdrawal && (
-            <div className="max-w-sm space-y-2">
-              <Label htmlFor={reasonId}>Reason for cancellation</Label>
-              <textarea
-                id={reasonId}
-                name="reason"
-                rows={2}
-                required
-                maxLength={2000}
-                className={fieldClass}
-              />
-            </div>
+            <FormField
+              label="Reason for cancellation"
+              required
+              className="max-w-sm"
+            >
+              {(props) => (
+                <textarea
+                  {...props}
+                  name="reason"
+                  rows={2}
+                  required
+                  maxLength={2000}
+                  className={fieldClass}
+                />
+              )}
+            </FormField>
           )}
           <Button type="submit" variant="destructive" size="sm">
             {pending
@@ -86,7 +91,6 @@ export function LeaveCorrectionForm({
   const [state, action, pending] = useActionState(correctLeaveAction, {});
   const [decision, setDecision] = useState("recalculate");
   const [duration, setDuration] = useState(initialDuration);
-  const id = useId();
   const recalculate = decision === "recalculate";
   const durations =
     initialDuration === LeaveDuration.FULL_DAY
@@ -111,69 +115,74 @@ export function LeaveCorrectionForm({
         <fieldset disabled={pending} className="max-w-md space-y-3">
           <input type="hidden" name="requestId" value={requestId} />
           <input type="hidden" name="version" value={version} />
-          <div className="space-y-2">
-            <Label htmlFor={`${id}-decision`}>Correction</Label>
-            <select
-              id={`${id}-decision`}
-              name="decision"
-              value={decision}
-              onChange={(event) => setDecision(event.target.value)}
-              className={fieldClass}
-            >
-              <option value="recalculate">Recalculate dates and balance</option>
-              <option value="cancel">Void request</option>
-            </select>
-          </div>
+          <FormField label="Correction">
+            {(props) => (
+              <Select
+                {...props}
+                name="decision"
+                value={decision}
+                onChange={(event) => setDecision(event.target.value)}
+              >
+                <option value="recalculate">
+                  Recalculate dates and balance
+                </option>
+                <option value="cancel">Void request</option>
+              </Select>
+            )}
+          </FormField>
           {recalculate ? (
             <>
-              <div className="space-y-2">
-                <Label htmlFor={`${id}-duration`}>Duration</Label>
-                <select
-                  id={`${id}-duration`}
-                  name="duration"
-                  value={duration}
-                  onChange={(event) =>
-                    setDuration(event.target.value as LeaveDuration)
-                  }
-                  className={fieldClass}
-                >
-                  {durations.map((option) => (
-                    <option key={option} value={option}>
-                      {leaveDurationLabels[option]}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <FormField label="Duration">
+                {(props) => (
+                  <Select
+                    {...props}
+                    name="duration"
+                    value={duration}
+                    onChange={(event) =>
+                      setDuration(event.target.value as LeaveDuration)
+                    }
+                  >
+                    {durations.map((option) => (
+                      <option key={option} value={option}>
+                        {leaveDurationLabels[option]}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </FormField>
               <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor={`${id}-start`}>
-                    {duration === LeaveDuration.FULL_DAY
-                      ? "Start date"
-                      : "Date"}
-                  </Label>
-                  <Input
-                    id={`${id}-start`}
-                    name="startDate"
-                    type="date"
-                    defaultValue={startDate}
-                    min={startDate}
-                    max={endDate}
-                    required
-                  />
-                </div>
-                {duration === LeaveDuration.FULL_DAY && (
-                  <div className="space-y-2">
-                    <Label htmlFor={`${id}-end`}>End date</Label>
+                <FormField
+                  label={
+                    duration === LeaveDuration.FULL_DAY ? "Start date" : "Date"
+                  }
+                  required
+                >
+                  {(props) => (
                     <Input
-                      id={`${id}-end`}
-                      name="endDate"
+                      {...props}
+                      name="startDate"
                       type="date"
-                      defaultValue={endDate}
+                      defaultValue={startDate}
                       min={startDate}
                       max={endDate}
                       required
                     />
-                  </div>
+                  )}
+                </FormField>
+                {duration === LeaveDuration.FULL_DAY && (
+                  <FormField label="End date" required>
+                    {(props) => (
+                      <Input
+                        {...props}
+                        name="endDate"
+                        type="date"
+                        defaultValue={endDate}
+                        min={startDate}
+                        max={endDate}
+                        required
+                      />
+                    )}
+                  </FormField>
                 )}
               </div>
               {sickLeave && (
@@ -194,17 +203,18 @@ export function LeaveCorrectionForm({
               attendance.
             </p>
           )}
-          <div className="space-y-2">
-            <Label htmlFor={`${id}-reason`}>Reason for correction</Label>
-            <textarea
-              id={`${id}-reason`}
-              name="reason"
-              rows={2}
-              required
-              maxLength={2000}
-              className={fieldClass}
-            />
-          </div>
+          <FormField label="Reason for correction" required>
+            {(props) => (
+              <textarea
+                {...props}
+                name="reason"
+                rows={2}
+                required
+                maxLength={2000}
+                className={fieldClass}
+              />
+            )}
+          </FormField>
           <Button
             type="submit"
             size="sm"
